@@ -1,0 +1,23 @@
+#!/bin/sh
+
+. /lib/functions.sh
+
+case "$(board_name)" in
+znxt,zn504xg-d|\
+znxt,zn515xg-d)
+	uci -q batch <<-EOF
+		set firewall.@defaults[0].flow_offloading='1'
+		set firewall.@defaults[0].flow_offloading_hw='1'
+		commit firewall
+		set network.globals.packet_steering='0'
+		commit network
+	EOF
+	;;
+esac
+
+if [ "$(uci -q get iptv.config.enabled)" != "1" ]; then
+	[ -x /etc/init.d/omcproxy ] && /etc/init.d/omcproxy disable >/dev/null 2>&1
+	[ -x /etc/init.d/igmpproxy ] && /etc/init.d/igmpproxy disable >/dev/null 2>&1
+fi
+
+exit 0

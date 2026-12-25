@@ -11,6 +11,9 @@ case "$(board_name)" in
 zte,f7610m0)
 	def_equip='F7610M0'
 	;;
+zte,skd848)
+	def_equip='SKD848'
+	;;
 *)
 	def_equip='F7610U'
 	;;

@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/dts-v1/;
+
+#include "zx279131.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	model = "SKD848 (ZX279131)";
+	compatible = "zte,skd848", "zte,zx279131";
+
+	aliases {
+		serial0 = &uart0;
+		led-boot = &led_power;
+		led-failsafe = &led_fault;
+		led-running = &led_power;
+		led-upgrade = &led_power;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootargs = "console=ttyAMA0,115200n8 earlycon=zteuart,mmio32,0x10d0d000";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x20000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		pp_pool: pp-pool@80000000 {
+			reg = <0x0 0x80000000 0x0 0x01a30000>;
+			no-map;
+		};
+
+		pp_rings: pp-rings@81a30000 {
+			reg = <0x0 0x81a30000 0x0 0x00300000>;
+			no-map;
+		};
+	};
+
+	/* Concatenate the two non-contiguous reclaimable SPI-NAND spans into a
+	 * single 206 MiB (0x0ce00000) shared "ubi" MTD partition ("linux,ubi",
+	 * hosting dynamic ubi0:rootfs SquashFS + ubi0:rootfs_data UBIFS overlay).
+	 * Layout mirrors the SG350H kernel-slot scheme, adapted to SKD848:
+	 *  - u-boot:      2 MiB @ 0x00000000 (stock U-Boot + env @0x180000)
+	 *  - loader:      2 MiB @ 0x00200000 (kernel0 front; ZTE slot 0x1e0 + FIT)
+	 *  - ubiconcat0: 30 MiB @ 0x00400000 (kernel0 tail)
+	 *  - kernel1:    32 MiB @ 0x02200000 (WRT kernel ZTE slot 0x1e0 + FIT)
+	 *  - others:      6 MiB @ 0x04200000 (BootImageNum=0, read-only)
+	 *  - parameter tags: 4 MiB @ 0x04800000 (read-only)
+		 *  - ubiconcat1: 176 MiB @ 0x04c00000 (merged usercfg..plugin_data)
+	 *  - awifi:       4 MiB @ 0x0fc00000 (read-only)
+	 */
+	ubi-concat {
+		compatible = "mtd-concat";
+		devices = <&ubiconcat0 &ubiconcat1>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				compatible = "linux,ubi";
+				label = "ubi";
+				reg = <0x00000000 0x0ce00000>;
+			};
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led_power: led-power {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_POWER;
+			gpios = <&gpio0 42 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+
+		led_pon: led-pon {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "pon";
+			gpios = <&gpio0 69 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon0-registration";
+		};
+
+		led_fault: led-fault {
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_FAULT;
+			gpios = <&gpio0 17 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon0-los";
+		};
+
+		led_wan: led-wan {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WAN;
+			gpios = <&gpio0 23 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon0-online";
+		};
+
+		led_wlan: led-wlan {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN;
+			gpios = <&gpio0 72 GPIO_ACTIVE_LOW>;
+		};
+
+		led_wps: led-wps {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WPS;
+			gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
+		};
+
+		led_phone: led-phone {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "phone";
+			gpios = <&gpio0 21 GPIO_ACTIVE_LOW>;
+		};
+
+		led_usb1: led-usb1 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_USB;
+			function-enumerator = <1>;
+			gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "usbport";
+			trigger-sources = <&usb3_port1>;
+		};
+
+		led_usb2: led-usb2 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_USB;
+			function-enumerator = <2>;
+			gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "usbport";
+			trigger-sources = <&usb2_port1>;
+		};
+
+		led_usb1_sib: led-usb1-sib {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_USB;
+			function-enumerator = <3>;
+			gpios = <&gpio0 52 GPIO_ACTIVE_LOW>;
+		};
+
+		led_usb2_sib: led-usb2-sib {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_USB;
+			function-enumerator = <4>;
+			gpios = <&gpio0 49 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <20>;
+
+		reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+	};
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&eth0 {
+	memory-region = <&pp_pool>, <&pp_rings>;
+	status = "okay";
+};
+
+&pon {
+	status = "okay";
+};
+
+&usb3 {
+	status = "okay";
+};
+
+&usb2 {
+	status = "okay";
+};
+
+&spifc {
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		spi-max-frequency = <25000000>;
+		spi-rx-bus-width = <2>;
+		spi-tx-bus-width = <1>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "u-boot";
+				reg = <0x00000000 0x00200000>;
+				read-only;
+			};
+
+			partition@200000 {
+				label = "loader";
+				reg = <0x00200000 0x00200000>;
+				read-only;
+			};
+
+			ubiconcat0: partition@400000 {
+				label = "ubiconcat0";
+				reg = <0x00400000 0x01e00000>;
+			};
+
+			partition@2200000 {
+				label = "kernel1";
+				reg = <0x02200000 0x02000000>;
+			};
+
+			partition@4200000 {
+				label = "others";
+				reg = <0x04200000 0x00600000>;
+				read-only;
+			};
+
+			partition@4800000 {
+				label = "parameter tags";
+				reg = <0x04800000 0x00400000>;
+				read-only;
+			};
+
+			ubiconcat1: partition@4c00000 {
+				label = "ubiconcat1";
+				reg = <0x04c00000 0x0b000000>;
+			};
+
+			partition@fc00000 {
+				label = "awifi";
+				reg = <0x0fc00000 0x00400000>;
+				read-only;
+			};
+		};
+	};
+};

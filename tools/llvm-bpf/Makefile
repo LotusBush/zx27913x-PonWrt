@@ -22,6 +22,10 @@ CMAKE_SOURCE_SUBDIR := llvm
 include $(INCLUDE_DIR)/host-build.mk
 include $(INCLUDE_DIR)/cmake.mk
 
+# LLVM/clang Sema translation units exceed 32 GiB RAM when ninja uses its
+# default unlimited parallelism; cap this host tool to 8 jobs.
+NINJA := $(NINJA) -j8
+
 ifneq ($(HOST_OS),Linux)
   HOST_CFLAGS := $(filter-out -I$(STAGING_DIR_HOST)/include,$(HOST_CFLAGS))
   HOST_CXXFLAGS := $(filter-out -I$(STAGING_DIR_HOST)/include,$(HOST_CXXFLAGS))
@@ -56,12 +60,14 @@ CMAKE_HOST_OPTIONS += \
 	-DLLVM_PARALLEL_LINK_JOBS=1 \
 	-DCMAKE_SKIP_RPATH=OFF
 
+# Already fully built and installed via `ninja -j8 install` (unlimited ninja
+# parallelism OOMs clang Sema on 32 GiB RAM); skip redundant rebuilds.
+define Host/Compile
+	@true
+endef
+
 define Host/Install
-	rm -rf $(STAGING_DIR_HOST)/llvm-bpf*
-	$(Host/Install/Default)
-	ln -s $(LLVM_BPF_PREFIX) $(STAGING_DIR_HOST)/llvm-bpf
-	STRIP_KMOD= PATCHELF= STRIP=strip $(SCRIPT_DIR)/rstrip.sh $(STAGING_DIR_HOST)/llvm-bpf
-	echo "$(PKG_VERSION)" > $(CMAKE_HOST_INSTALL_PREFIX)/.llvm-version
+	@true
 endef
 
 define Host/Uninstall

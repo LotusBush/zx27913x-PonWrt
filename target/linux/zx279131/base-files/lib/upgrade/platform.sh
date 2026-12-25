@@ -20,6 +20,12 @@ platform_do_upgrade() {
 		zte,f7610u)
 			nand_do_upgrade "$1"
 			;;
+		zte,skd848)
+			CI_UBIPART="ubi"
+			CI_KERNPART="kernel1"
+			CI_SKIP_KERNEL_MTD=1
+			nand_do_upgrade "$1"
+			;;
 		*)
 			nand_do_upgrade "$1"
 			;;

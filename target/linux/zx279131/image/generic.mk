@@ -47,3 +47,31 @@ define Device/zte_f7610m0
 	htop
 endef
 TARGET_DEVICES += zte_f7610m0
+
+# SKD848 (ZX279131): kernel-slot mode only.
+#   stock U-Boot -> BootImageNum=0 -> loader @kernel0 front 2M (ZTE 131 slot)
+#   -> loader [0] -> kernel1 @0x2200000 (ZTE 131 slot + pure FIT)
+#   -> concatenated 206 MiB shared UBI (ubiconcat0 30M + ubiconcat1 176M).
+define Device/zte_skd848
+  $(call Device/FitImage)
+  DEVICE_VENDOR := ZTE
+  DEVICE_MODEL := SKD848
+  SOC := zx279131
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  DEVICE_DTS_CONFIG := conf@00080002
+  KERNEL = kernel-bin | libdeflate-gzip | fit-zx gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb | skd848-kernel-slot
+  KERNEL_INITRAMFS = kernel-bin | libdeflate-gzip | fit-zx gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb
+  KERNEL_SIZE := 31744k
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+  DEVICE_PACKAGES += kmod-gpio-button-hotplug $(ZX279131_USB_PACKAGES) \
+	kmod-mt7915e kmod-mt7916-firmware wpad-basic-mbedtls \
+	kmod-nft-bridge kmod-nf-conntrack-bridge iperf3 \
+	kmod-zx279131-xpon airoha-ponctl airoha-pond \
+	luci luci-ssl default-settings-chn \
+	luci-app-pon luci-i18n-pon-zh-cn \
+	luci-app-zx279131-hw luci-i18n-zx279131-hw-zh-cn \
+	htop
+endef
+TARGET_DEVICES += zte_skd848

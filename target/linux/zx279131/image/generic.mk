@@ -72,7 +72,7 @@ define Device/zte_skd848
 	luci luci-ssl default-settings-chn \
 	luci-app-pon luci-i18n-pon-zh-cn \
 	luci-app-zx279131-hw luci-i18n-zx279131-hw-zh-cn \
-	luci-i18n-base-zh-cn luci-theme-argon \
+	luci-i18n-base-zh-cn luci-theme-carbon \
 	htop
 endef
 TARGET_DEVICES += zte_skd848

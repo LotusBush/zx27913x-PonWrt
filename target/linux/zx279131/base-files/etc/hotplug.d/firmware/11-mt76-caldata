@@ -1,5 +1,7 @@
 #!/bin/sh
 
+. /lib/functions.sh
+
 # SKD848: MT7915 EEPROM calibration lives in the read-only "wlan" JFFS2
 # partition (0x5800000, 4 MiB) as MT7915_EEPROM.bin (plus GN28L95_datas).
 # Append-only: existing f7610m0/f7610u handling below is unchanged.

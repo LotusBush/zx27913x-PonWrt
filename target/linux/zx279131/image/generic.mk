@@ -72,8 +72,10 @@ define Device/zte_skd848
 	luci luci-ssl default-settings-chn \
 	luci-app-pon luci-i18n-pon-zh-cn \
 	luci-app-zx279131-hw luci-i18n-zx279131-hw-zh-cn \
-	luci-i18n-base-zh-cn luci-theme-carbon \
-	luci-app-iptv luci-app-passwall \
+	luci-i18n-base-zh-cn luci-theme-carbon luci-i18n-carbon-zh-cn \
+	luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn \
+	luci-app-iptv luci-i18n-iptv-zh-cn \
+	luci-app-passwall luci-i18n-passwall-zh-cn \
 	htop
 endef
 TARGET_DEVICES += zte_skd848

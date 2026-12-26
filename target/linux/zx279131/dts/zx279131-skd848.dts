@@ -33,13 +33,16 @@
 		#size-cells = <2>;
 		ranges;
 
-		pp_pool: pp-pool@80000000 {
-			reg = <0x0 0x80000000 0x0 0x01a30000>;
-			no-map;
+		/* Same placement as zte_f7610m0/zte_f7610u: keep the PP pool and
+		 * rings at the top of the 512 MiB DRAM, well clear of the kernel
+		 * load/run address 0x80200000 (a pool at 0x80000000 overlapped the
+		 * kernel image and its pages were written by the PP hardware). */
+		pp_pool: pp-pool@9cc00000 {
+			reg = <0x0 0x9cc00000 0x0 0x01900000>;
 		};
 
-		pp_rings: pp-rings@81a30000 {
-			reg = <0x0 0x81a30000 0x0 0x00300000>;
+		pp_rings: pp-rings@9e500000 {
+			reg = <0x0 0x9e500000 0x0 0x00300000>;
 			no-map;
 		};
 	};

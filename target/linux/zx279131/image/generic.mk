@@ -73,6 +73,7 @@ define Device/zte_skd848
 	luci-app-pon luci-i18n-pon-zh-cn \
 	luci-app-zx279131-hw luci-i18n-zx279131-hw-zh-cn \
 	luci-i18n-base-zh-cn luci-theme-carbon \
+	luci-app-iptv luci-app-passwall \
 	htop
 endef
 TARGET_DEVICES += zte_skd848

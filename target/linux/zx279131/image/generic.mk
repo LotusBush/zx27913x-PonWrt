@@ -66,12 +66,13 @@ define Device/zte_skd848
   IMAGES := sysupgrade.bin
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
   DEVICE_PACKAGES += kmod-gpio-button-hotplug $(ZX279131_USB_PACKAGES) \
-	kmod-mt7915e kmod-mt7916-firmware wpad-basic-mbedtls \
+	kmod-mt7915e kmod-mt7915-firmware wpad-basic-mbedtls \
 	kmod-nft-bridge kmod-nf-conntrack-bridge iperf3 \
 	kmod-zx279131-xpon airoha-ponctl airoha-pond \
 	luci luci-ssl default-settings-chn \
 	luci-app-pon luci-i18n-pon-zh-cn \
 	luci-app-zx279131-hw luci-i18n-zx279131-hw-zh-cn \
+	luci-i18n-base-zh-cn luci-theme-argon \
 	htop
 endef
 TARGET_DEVICES += zte_skd848

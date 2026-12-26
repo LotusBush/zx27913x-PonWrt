@@ -40,6 +40,10 @@ struct zx_bosa {
 	u8 dmt;
 	bool a0_valid;
 	bool tx_gate_enabled;
+	/* GN28L95 uses paged I2C: page select via reg 0x7f. GN28L96/97 use
+	 * the flat A0/A2 address map instead. */
+	bool paged;
+	u8 page;
 };
 
 static LIST_HEAD(zx_bosa_list);
@@ -86,6 +90,40 @@ static int bosa_i2c_write_byte(struct i2c_adapter *adap, u16 addr, u8 reg,
 	return ret < 0 ? ret : -EIO;
 }
 
+static int bosa_select_page(struct zx_bosa *bosa, u8 page)
+{
+	if (!bosa->paged)
+		return 0;
+	if (bosa->page == page)
+		return 0;
+	if (bosa_i2c_write_byte(bosa->client->adapter, bosa->client->addr,
+				0x7f, page) != 0)
+		return -EIO;
+	bosa->page = page;
+	return 0;
+}
+
+static int bosa_reg_read(struct zx_bosa *bosa, u8 page, u8 reg, u8 *buf,
+			 size_t len)
+{
+	int ret = bosa_select_page(bosa, page);
+
+	if (ret)
+		return ret;
+	return bosa_i2c_read(bosa->client->adapter, bosa->client->addr, reg,
+			     buf, len);
+}
+
+static int bosa_reg_write(struct zx_bosa *bosa, u8 page, u8 reg, u8 val)
+{
+	int ret = bosa_select_page(bosa, page);
+
+	if (ret)
+		return ret;
+	return bosa_i2c_write_byte(bosa->client->adapter, bosa->client->addr,
+				   reg, val);
+}
+
 static void bosa_copy_ascii(char *dst, size_t dst_size, const u8 *src,
 			    size_t src_len)
 {
@@ -105,20 +143,24 @@ static int bosa_soft_tx_disable_locked(struct zx_bosa *bosa, bool disable)
 	if (bosa->tx_power_gpio)
 		gpiod_set_value_cansleep(bosa->tx_power_gpio, !disable);
 
-	ret = bosa_i2c_write_byte(bosa->client->adapter, bosa->client->addr,
-				  BOSA_A2_REG_TABLE, BOSA_A2_TABLE_VENDOR);
-	if (ret)
-		return ret;
+	if (!bosa->paged) {
+		ret = bosa_i2c_write_byte(bosa->client->adapter,
+					  bosa->client->addr,
+					  BOSA_A2_REG_TABLE,
+					  BOSA_A2_TABLE_VENDOR);
+		if (ret)
+			return ret;
+	}
 
-	ret = bosa_i2c_read(bosa->client->adapter, bosa->client->addr,
+	ret = bosa_reg_read(bosa, bosa->page ? bosa->page : 0,
 			    BOSA_A2_REG_STATUS, &val, 1);
 	if (ret)
 		return ret;
 
 	target = disable ? (val | BOSA_A2_SOFT_TX_DISABLE) :
 			   (val & ~BOSA_A2_SOFT_TX_DISABLE);
-	ret = bosa_i2c_write_byte(bosa->client->adapter, bosa->client->addr,
-				  BOSA_A2_REG_STATUS, target);
+	ret = bosa_reg_write(bosa, bosa->page ? bosa->page : 0,
+			     BOSA_A2_REG_STATUS, target);
 	if (ret)
 		return ret;
 	usleep_range(2000, 3000);
@@ -169,8 +211,8 @@ int zx_bosa_get_diagnostics(struct zx_bosa *bosa,
 		return -ENODEV;
 
 	mutex_lock(&bosa->lock);
-	ret = bosa_i2c_read(bosa->client->adapter, bosa->client->addr,
-			    BOSA_A2_REG_TEMP, raw, sizeof(raw));
+	ret = bosa_reg_read(bosa, bosa->page, BOSA_A2_REG_TEMP, raw,
+			    sizeof(raw));
 	if (!ret) {
 		memcpy(diag->raw_ddm, raw, sizeof(raw));
 		diag->temperature = (s16)get_unaligned_be16(raw);
@@ -181,8 +223,8 @@ int zx_bosa_get_diagnostics(struct zx_bosa *bosa,
 		diag->valid = ZX_BOSA_DIAG_TEMP | ZX_BOSA_DIAG_VOLT |
 			      ZX_BOSA_DIAG_TX_BIAS | ZX_BOSA_DIAG_TX_POWER |
 			      ZX_BOSA_DIAG_RX_POWER;
-		bosa_i2c_read(bosa->client->adapter, bosa->client->addr,
-			      BOSA_A2_REG_STATUS, &status, 1);
+		bosa_reg_read(bosa, bosa->page, BOSA_A2_REG_STATUS, &status,
+			      1);
 		diag->status_6e = status;
 		diag->calibration = ZX_BOSA_CAL_NOT_REQUIRED;
 		diag->tx_gate_enabled = bosa->tx_gate_enabled;
@@ -209,8 +251,8 @@ int zx_bosa_get_signal_status(struct zx_bosa *bosa,
 		return -ENODEV;
 
 	mutex_lock(&bosa->lock);
-	ret = bosa_i2c_read(bosa->client->adapter, bosa->client->addr,
-			    BOSA_A2_REG_STATUS, &reg_val, 1);
+	ret = bosa_reg_read(bosa, bosa->page, BOSA_A2_REG_STATUS, &reg_val,
+			    1);
 	status->a2_status = reg_val;
 	status->gpio_los_raw = bosa->rx_los_gpio ?
 				       gpiod_get_value_cansleep(bosa->rx_los_gpio) :
@@ -293,6 +335,8 @@ static int zx_bosa_probe(struct i2c_client *client)
 
 	bosa->dev = dev;
 	bosa->client = client;
+	bosa->paged = of_device_is_compatible(dev->of_node,
+					      "semtech,gn28l95");
 	mutex_init(&bosa->lock);
 
 	bosa->tx_power_gpio = devm_gpiod_get_optional(dev, "tx-power",
@@ -311,10 +355,38 @@ static int zx_bosa_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(bosa->ben_gpio),
 				     "failed to acquire ben GPIO\n");
 
+	printk(KERN_INFO "zx_bosa: probe addr=0x%02x paged=%d comp=%s\n",
+	       client->addr, bosa->paged,
+	       dev->of_node && dev->of_node->name ? dev->of_node->name : "?");
+
+	if (bosa->paged) {
+		u8 id = 0;
+
+		/* GN28L95: page 0xff, reg 0x80 -> 0xa1 (see airoha driver) */
+		mutex_lock(&bosa->lock);
+		ret = bosa_select_page(bosa, 0xff);
+		if (!ret)
+			ret = bosa_i2c_read(bosa->client->adapter,
+					    bosa->client->addr, 0x80, &id, 1);
+		if (!ret)
+			ret = bosa_select_page(bosa, 0);
+		mutex_unlock(&bosa->lock);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to select BOSA page\n");
+		printk(KERN_INFO "zx_bosa: GN28L95 id at ff:80 = 0x%02x\n", id);
+		if (id != 0xa1)
+			return dev_err_probe(dev, -ENODEV,
+					     "not a GN28L95 (id 0x%02x)\n", id);
+		strscpy(bosa->vendor_name, "Semtech", sizeof(bosa->vendor_name));
+		strscpy(bosa->vendor_pn, "GN28L95", sizeof(bosa->vendor_pn));
+		strscpy(bosa->vendor_rev, "-", sizeof(bosa->vendor_rev));
+	}
+
 	/* Keep laser safely disabled during initialization and Stage 1 bringup */
 	mutex_lock(&bosa->lock);
 	ret = bosa_soft_tx_disable_locked(bosa, true);
-	if (!ret)
+	if (!ret && !bosa->paged)
 		bosa_read_a0_locked(bosa);
 	mutex_unlock(&bosa->lock);
 	if (ret)
@@ -361,6 +433,7 @@ static void zx_bosa_shutdown(struct i2c_client *client)
 static const struct of_device_id zx_bosa_of_match[] = {
 	{ .compatible = "semtech,gn28l97" },
 	{ .compatible = "semtech,gn28l96" },
+	{ .compatible = "semtech,gn28l95" },
 	{}
 };
 MODULE_DEVICE_TABLE(of, zx_bosa_of_match);

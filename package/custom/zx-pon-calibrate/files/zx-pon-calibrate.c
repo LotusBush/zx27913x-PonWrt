@@ -213,8 +213,9 @@ static int program_gn28l95_ascii(int fd, const char *base_dir, uint32_t *wrote_o
 		fprintf(stderr, "zx-pon-calibrate: parsed 0 bytes from %s\n", base_dir);
 		return -ENODATA;
 	}
+	/* Restore page 0 so the kernel BOSA DDM reader (page 0) stays in sync */
 	if (!rc)
-		(void)bosa_select_page(fd, 0x02U, 20000U);
+		(void)bosa_select_page(fd, 0x00U, 20000U);
 	return rc;
 }
 

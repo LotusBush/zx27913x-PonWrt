@@ -211,8 +211,22 @@ int zx_bosa_get_diagnostics(struct zx_bosa *bosa,
 		return -ENODEV;
 
 	mutex_lock(&bosa->lock);
-	ret = bosa_reg_read(bosa, bosa->page, BOSA_A2_REG_TEMP, raw,
-			    sizeof(raw));
+	/* ZWRT reads SFF-8472 A2h DDM from page 0x00 unconditionally;
+	 * the calibration tool may leave the chip on another page. */
+	u8 saved_page = bosa->page;
+	/* Force page 0x00 on the chip (bosa_select_page cache may be stale). */
+	ret = bosa_i2c_write_byte(bosa->client->adapter, bosa->client->addr,
+				  0x7f, 0x00);
+	if (!ret) {
+		bosa->page = 0x00;
+		ret = bosa_reg_read(bosa, 0x00, BOSA_A2_REG_TEMP, raw,
+				    sizeof(raw));
+	}
+	if (saved_page != 0x00) {
+		bosa_i2c_write_byte(bosa->client->adapter, bosa->client->addr,
+				    0x7f, saved_page);
+		bosa->page = saved_page;
+	}
 	if (!ret) {
 		memcpy(diag->raw_ddm, raw, sizeof(raw));
 		diag->temperature = (s16)get_unaligned_be16(raw);

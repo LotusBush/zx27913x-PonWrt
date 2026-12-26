@@ -9,14 +9,6 @@ boot() {
 	. /lib/functions.sh
 	[ "$(board_name)" = "zte,skd848" ] || return 0
 
-	# Program GN28L95 BOSA from the OEM ASCII LUTs in wlan/GN28L95_datas/
-	# before kmodloader loads zx279131-xpon (matching ZWRT auto-calibration).
-	# Not gated by WiFi EEPROM staging below (which is idempotent on reboot).
-	if [ -x /usr/sbin/zx-pon-calibrate ] && [ -c /dev/i2c-0 ]; then
-		/usr/sbin/zx-pon-calibrate --bus 0 >/dev/null || \
-			logger -t zx-pon-calibrate -p daemon.err "GN28L95 calibration failed"
-	fi
-
 	[ -e /lib/firmware/mediatek/mt7915_eeprom_dbdc.bin ] && return 0
 	[ -e /lib/firmware/mediatek/mt7915_eeprom.bin ] && return 0
 

@@ -21,7 +21,7 @@ define Device/zte_f7610u
 	kmod-zx279131-xpon airoha-ponctl airoha-pond \
 	luci luci-ssl default-settings-chn \
 	luci-app-pon luci-i18n-pon-zh-cn \
-	luci-app-zx279131-hw luci-i18n-zx279131-hw-zh-cn zx-pon-calibrate \
+	luci-app-zx279131-hw luci-i18n-zx279131-hw-zh-cn \
 	htop
 endef
 TARGET_DEVICES += zte_f7610u
@@ -43,7 +43,7 @@ define Device/zte_f7610m0
 	kmod-zx279131-xpon airoha-ponctl airoha-pond \
 	luci luci-ssl default-settings-chn \
 	luci-app-pon luci-i18n-pon-zh-cn \
-	luci-app-zx279131-hw luci-i18n-zx279131-hw-zh-cn zx-pon-calibrate \
+	luci-app-zx279131-hw luci-i18n-zx279131-hw-zh-cn \
 	htop
 endef
 TARGET_DEVICES += zte_f7610m0
@@ -71,7 +71,7 @@ define Device/zte_skd848
 	kmod-zx279131-xpon airoha-ponctl airoha-pond \
 	luci luci-ssl default-settings-chn \
 	luci-app-pon luci-i18n-pon-zh-cn \
-	luci-app-zx279131-hw luci-i18n-zx279131-hw-zh-cn zx-pon-calibrate \
+	luci-app-zx279131-hw luci-i18n-zx279131-hw-zh-cn \
 	luci-i18n-base-zh-cn luci-theme-carbon luci-i18n-carbon-zh-cn \
 	luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn \
 	luci-app-iptv luci-i18n-iptv-zh-cn \

@@ -5,7 +5,7 @@
 # Append-only: existing f7610m0/f7610u handling below is unchanged.
 if [ "$(board_name)" = "zte,skd848" ]; then
 	case "$FIRMWARE" in
-	mediatek/mt7915_eeprom.bin|mediatek/mt7916_eeprom.bin|mt7915_eeprom.bin) ;;
+	mediatek/mt7915_eeprom.bin|mediatek/mt7915_eeprom_dbdc.bin|mediatek/mt7916_eeprom.bin|mt7915_eeprom.bin) ;;
 	*) exit 0 ;;
 	esac
 	[ -e "/lib/firmware/$FIRMWARE" ] && exit 0
@@ -20,9 +20,13 @@ if [ "$(board_name)" = "zte,skd848" ]; then
 		[ -s "$cand" ] && { src="$cand"; break; }
 	done
 	if [ -n "$src" ]; then
+		# mt7915e asks for mt7915_eeprom.bin (single band) or
+		# mt7915_eeprom_dbdc.bin (DBDC); provide whichever is requested.
 		dst="/lib/firmware/mediatek/mt7915_eeprom.bin"
 		mkdir -p "${dst%/*}"
 		cp -f "$src" "$dst" && chmod 0644 "$dst"
+		cp -f "$src" /lib/firmware/mediatek/mt7915_eeprom_dbdc.bin && \
+			chmod 0644 /lib/firmware/mediatek/mt7915_eeprom_dbdc.bin
 		[ "$FIRMWARE" != "mediatek/mt7916_eeprom.bin" ] || \
 			cp -f "$src" /lib/firmware/mediatek/mt7916_eeprom.bin
 	fi

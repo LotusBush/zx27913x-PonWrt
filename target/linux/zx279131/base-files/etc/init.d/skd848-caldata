@@ -34,4 +34,11 @@ boot() {
 
 	umount "$mnt" 2>/dev/null
 	rmdir "$mnt" 2>/dev/null
+
+	# Program GN28L95 BOSA from the OEM ASCII LUTs in wlan/GN28L95_datas/
+	# before kmodloader loads zx279131-xpon (matching ZWRT auto-calibration).
+	if [ -x /usr/sbin/zx-pon-calibrate ] && [ -c /dev/i2c-0 ]; then
+		/usr/sbin/zx-pon-calibrate --bus 0 || \
+			logger -t zx-pon-calibrate -p daemon.err "GN28L95 calibration failed"
+	fi
 }

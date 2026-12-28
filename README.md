@@ -1,173 +1,100 @@
-<div align="center">
+# zx27913x-PonWrt
 
-# PonWrt (ImmortalWrt) for ZTE ZX279131 / ZX279132 / ZX279133
+面向 ZTE **ZX279131** 光猫的第三方 OpenWrt 固件仓库（SKD848 适配）。
 
-**面向 ZTE ZX279131 / ZX279132 / ZX279133 系列 PON 光猫平台的开源固件仓库**
+> **上游项目声明**
+> 本项目基于 **immortalwrt-wen / PonWrt**（[czghzh/immortalwrt-wen](https://github.com/czghzh/immortalwrt-wen)，Linux 6.18.66 内核）。
+> 本仓库是在 immortalwrt-wen 基础上维护的第三方分支，**不是** OpenWrt/ImmortalWrt 官方仓库，也不以官方名义发布。
+> 本分支的增量：在 **ZTE/Skyworth SKD848 (ZX279131)** 上完整移植并实机验证 ZWRT 的 PON 驱动、PON LuCI 插件、GN28L95 光校准启动与 PON/LOS/NET LED 同步服务，修复 Wi-Fi flowtable 卸载与硬件状态插件的光模块读数。
+>
+> 其它 ZX279131 机型（F7610U / F4610U / F7610M0 等）的适配情况请参考上游 [immortalwrt-wen](https://github.com/czghzh/immortalwrt-wen)。
 
-[![SoC](https://img.shields.io/badge/SoC-ZX279131%20%7C%20ZX279132%20%7C%20ZX279133-blue.svg)](#芯片平台支持矩阵)
-[![Arch](https://img.shields.io/badge/Arch-AArch64%20(Cortex--A53)-orange.svg)](#核心特性与驱动支持)
-[![Base](https://img.shields.io/badge/Base-ImmortalWrt%20(apk)-brightgreen.svg)](#编译指南)
-[![License](https://img.shields.io/badge/License-GPL--2.0-lightgrey.svg)](#许可协议)
+## 设备支持情况
 
-</div>
+本仓库只列出在本仓库实际编译并实机验证过的机型；其它机型请参考上游 immortalwrt-wen。
 
----
+| SoC 平台 | 本仓库已验证机型 | Profile | 状态 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| ZX279131 | ZTE/Skyworth **SKD848** | `zte_skd848` | 实机验证（PON O5 + Wi-Fi） | 512 MiB DDR3、256 MiB SPI-NAND、4×GbE、MT7915 Wi-Fi 6、USB 3.0+2.0、GN28L95 BOSA。详见 [docs/SKD848.md](docs/SKD848.md) |
 
-## ⚠️ 免责声明
+## SKD848 功能状态
 
-本项目仅用于开源研究与技术学习。刷写固件或修改 PON 相关参数存在变砖、数据丢失或无法注册的风险，操作前请务必完整备份原厂闪存及校准/身份分区数据。使用者应自行确保相关操作符合当地法律法规及运营商要求，切勿用于未经授权的网络接入或冒用他人设备身份。
+- **PON / 光模块**：使用从 **ZWRT** 项目移植的 `zx279131-pon` 驱动（`CONFIG_ZX279131_PON=m`，sysfs `/sys/class/net/pon0/xpon/*`、debugfs `/sys/kernel/debug/zx279131-pon/status`）；实机接入光纤后完成 O5 注册（ONU-ID 146，接收光功率 -21.55 dBm、发送光功率 4.08 dBm、激光器偏置 8.80 mA、光模块温度 25.0 ℃）。
+- **光校准**：从 ZWRT 移植的 `zte-pon-calibrate`，启动时由 `/etc/init.d/zx279131-pon` 在加载驱动前按原厂 `wlan` (mtd7) 的 GN28L95 ASCII 表校准（`calib_status=applied`、571 字节），读数来自原始 BOSA SFF-8472 DDM。
+- **PON 插件**：从 ZWRT 移植的 `luci-app-zx279131-pon`（菜单“网络 → PON”，含链路/光功率、参数配置、诊断与备份）和 `zx279131-pon-tools`（`zx279131-pon-mgr` 后端、启动脚本、`/etc/config/pon`）。
+- **PON 指示灯**：`zx279131-pon-leds` 服务按 DDM `rx_raw` 与 ONU 状态驱动 `green:pon` / `red:los` / `green:net`（无光 LOS 闪；有光未注册 PON 闪；O5 PON 常亮）。
+- **Wi-Fi**：MT7915 DBDC（`mt7915e`），PCIE1；`wlan`（mtd7）的 EEPROM 校准由 `skd848-caldata` 在启动早期写入 `/lib/firmware/mediatek/mt7915_eeprom*.bin`；`eeprom load fail, use default bin` 是无 efuse 板子的正常回退日志。
+- **硬件状态页**：`luci-app-zx279131-hw`（上游 [czghzh/luci-app-zx279131-hw](https://github.com/czghzh/luci-app-zx279131-hw)，本仓库适配了 ZWRT PON 驱动的 sysfs / `zx279131-pon-mgr status-json`），显示 CPU/内存/光参数/PON 状态/端口/PP offload。
+- **网络转发**：flowtable 软件卸载（fw4 `flow_offloading=1`，含 Wi-Fi AP 的 flowtable 回退）已启用；ZX279131 的 PP 硬件流表当前未使用（`hw_cla_active=0`）。
+- **默认主题 / 应用**：Carbon 默认主题、中文界面、`luci-app-iptv`、`luci-app-passwall`（含 Xray / sing-box 等；不含 shadowsocks-rust）。
 
----
+### 已知问题 / 说明
 
-## 项目简介
+- `wan` 默认配置为 `pon0` DHCP；如上游需要 PPPoE，请在 LuCI/`/etc/config/network` 按运营商设置修改。
+- 启动日志中的 `smp_cpus_done` CPU 模式 warning、`zx279131-pcie: Invalid eDMA IRQs found`、`mt7915e eeprom load fail, use default bin` 在当前硬件/内核上为已知无害项。
+- `zx279131-pon` 驱动的 `autopoll` 调试日志在启动阶段会输出若干行，属正常。
+- ZX279131 当前 PON 驱动基于 XG-PON 通路（O5 实机验证环境为 XG-PON 10G/2.5G）；接入 GPON OLT 时可能停在 O1。
 
-本仓库基于 **ImmortalWrt**（Linux `6.18` / `apk` 包管理器），面向 **ZTE ZX279131 / ZX279132 / ZX279133** 系列 ARM64 PON 光猫平台进行深度开源适配与持续维护。
+## 编译方法
 
-默认系统信息：
-- **默认主机名**：`PonWrt`（管理地址 `http://192.168.1.1`，用户名 `root`，默认无密码）
-- **默认 Wi-Fi 名称**：`PonWrt-2.4G` / `PonWrt-5G`
-
-仓库实现了完整的主线化外设驱动、xPON 光模块与 OMCI/OAM 协议栈、有线/无线全链路硬件卸载加速（`PP` / `NP (PPU)` / `WOE v1 & v2`）、专属 LuCI 硬件状态页、安全双分区 BootWeb 切换以及 `custom-kit` 增强工具套件。
-
----
-
-## 芯片平台支持矩阵
-
-| SoC 型号 | 架构 | 适配状态 | 核心能力说明 |
-| :--- | :--- | :---: | :--- |
-| **ZTE ZX279131** | ARM64 (Cortex-A53) | ✅ 已支持 | 10G PON、`PP` 硬件流卸载、双 PCIe Wi-Fi、USB 3.0/2.0、`luci-app-zx279131-hw` |
-| **ZTE ZX279132** | ARM64 (Cortex-A53) | ✅ 已支持 | 10G XG-PON / GPON、`NP (PPU)` 硬件流卸载、`WOE v1` 无线硬件加速、PVT 温度传感、`luci-app-zx279132-hw` |
-| **ZTE ZX279133** | ARM64 (Cortex-A53) | ✅ 已支持 | 10G XG-PON / GPON、`NP (PPU)` 硬件流卸载、`WOE v2` 无线硬件加速、PVT 温度传感、`luci-app-zx279133-hw` |
-
----
-
-## 已适配设备列表
-
-| 品牌 / 型号 | Target Profile | SoC | 内存 / 闪存 | 网络与扩展接口 | 适配状态 |
-| :--- | :--- | :--- | :--- | :--- | :---: |
-| **ZTE F7610U / F4610U** | `zte_f7610u` | ZX279131 | 512MB RAM / SPI-NAND | 10G PON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 + USB 2.0 | ✅ 已支持 |
-| **ZTE F7610M0** | `zte_f7610m0` | ZX279131 | 512MB RAM / SPI-NAND | 10G PON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 + USB 2.0 | ✅ 已支持 |
-| **ZTE ZXHN G7615 (CMCC)** | `zte_g7615-cmcc` | ZX279132 | 512MB RAM / SPI-NAND | GPON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 | ✅ 已支持 |
-| **ZTE ZXHN G7615 (CT)** | `zte_g7615-ct` | ZX279132 | 512MB RAM / SPI-NAND | 10G XG-PON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 | ✅ 已支持 |
-| **ZTE HX5-FM1Pro** | `zte_hx5-fm1pro` | ZX279132 | 512MB RAM / SPI-NAND | GPON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 | ✅ 已支持 |
-| **ZTE ZXHN G7615AV5** | `zte_g7615av5` | ZX279133 | 512MB RAM / SPI-NAND | 10G PON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 | ✅ 已支持 |
-| **ZTE ZXHN G7611V2** | `zte_g7611v2` | ZX279133 | 512MB RAM / SPI-NAND | 10G PON + 4×1GbE + MT7916 Wi-Fi 6 + USB 3.0 | ✅ 已支持 |
-
-> 💡 欢迎提交更多 ZX279131 / ZX279132 / ZX279133 系列设备硬件信息、DTS 或 Pull Request。
-
----
-
-## 核心特性与驱动支持
-
-### 1. 基础平台与外设驱动
-- **时钟、总线与外设**：完整支持时钟控制器、UART 串口、I2C 控制器、GPIO 与移位寄存器 GPIO（如 G7615AV5）、PCIe、USB 3.0 (DWC3) / USB 2.0 (DWC2) 存储与外设。
-- **存储与闪存**：内置 SPI-NAND 驱动（兼容常见闪存颗粒），支持 UBI 卷管理与 `sysupgrade` 在线升级。
-- **按键、LED 与温控**：支持 Reset / Wi-Fi / LED 开关按键、全套状态指示灯，以及 ZX279132/ZX279133 片上 PVT 温度传感器。
-- **原厂参数读取**：开机自动解析 `parameter-tags` / 原厂校准分区读取 MAC 地址与无线校准数据。
-
-### 2. 有线 / 无线全链路硬件加速
-- **ZX279131**：`zx279131_eth` + `zx279131_pp_offload`（`PP` 硬件流卸载）。
-- **ZX279132 / ZX279133**：`zx279132_eth` + `zx279132_np_offload`（`NP PPU + SE_SMMU0`）+ `zx279132_woe`（`WOE v1 / WOE v2` 无线 TX 硬件卸载，已修复 ZX279133 `QMG`/`RED`/`TKPLA` 大流量缓冲回收问题）。
-- **统一网络加速接口**：原生对接 `firewall4` / `nftables` Flowtable 与网桥流表加速（支持 IPv4 / IPv6、PPPoE、VLAN、Wi-Fi 转发），集成 FullCone NAT。
-
-### 3. xPON 光猫协议栈与 Web 管理
-- **内核光猫驱动**：内置 `kmod-zx279131-xpon`、`kmod-zx279132-xpon` 与 `kmod-zx279133-xpon`，支持 Semtech GN28L95 / GN28L96 / GN28L97 等 BOSA 光前端监控与控制。
-- **用户态与 LuCI 管理**：集成 [`pon_userspace`](https://github.com/czghzh/openwrt-pon-userspace)（`airoha-pond`、`airoha-ponctl`、`luci-app-pon`），可在 LuCI 网页直接配置运营商注册码、SN、PON 模式、OMCC 版本、PON MAC 覆盖及华为扩展 OMCI ME。
-
-### 4. 专属 LuCI 硬件状态页
-- `luci-app-zx279131-hw` / `luci-app-zx279132-hw` / `luci-app-zx279133-hw`：在 LuCI 实时查看 `PP` / `NP` / `WOE` 硬件流表计数、端口硬件吞吐、光模块状态、芯片温度及系统信息。
-
-### 5. 安全双系统引导与进阶工具套件
-- **分区只读保护与 BootWeb 切换**：DTS 默认只读保护 `u-boot` 与 `kernel1`，内置 `zx-boot`（`zx_bootweb_ctl`）支持在 PonWrt 与 BootWeb 刷机/救砖环境间安全切换。
-- **进阶增强套件 [`custom-kit/`](custom-kit/README.md)**：提供 **BTF / BPF LSM（支持 `daed` 等 eBPF 应用）**、**本机离线签名 `/www/kmods` `apk` 软件源构建** 与 **国内镜像源优化** 脚本，并自动屏蔽公网镜像不存在的自定义源条目。
-
----
-
-## 编译指南
-
-### 1. 安装编译依赖
-
-建议使用 **Ubuntu 22.04 / 24.04** 或 **Debian 12**（64 位区分大小写文件系统，**请勿使用 `root` 用户直接编译**）：
+推荐 Ubuntu 22.04/24.04（x86_64），至少 16 GiB 内存，建议将源码与构建目录放在大盘分区。
 
 ```bash
-sudo apt update -y
-sudo apt install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-  bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib \
-  g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev \
-  libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
-  libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano \
-  ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
-  python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
-  upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
-```
+# 1. 安装依赖
+sudo apt update
+sudo apt install -y build-essential clang flex bison g++ gawk git gettext \
+  libncurses-dev libssl-dev python3 python3-setuptools rsync swig unzip \
+  zlib1g-dev file wget libelf-dev libdw-dev
 
-或使用 ImmortalWrt 官方一键依赖安装脚本：
-
-```bash
-sudo bash -c 'bash <(curl -s https://build-scripts.immortalwrt.org/init_build_environment.sh)'
-```
-
-### 2. 拉取源码并更新 Feeds
-
-```bash
-git clone https://github.com/czghzh/immortalwrt-wen.git
-cd immortalwrt-wen
-
+# 2. 克隆与更新 feeds
+git clone <本仓库地址> zx27913x-PonWrt
+cd zx27913x-PonWrt
+cp feeds.conf.default feeds.conf
 ./scripts/feeds update -a
 ./scripts/feeds install -a
-```
 
-### 3. 配置目标平台与设备
-
-```bash
+# 3. 选择 SKD848 目标
 make menuconfig
-```
+# Target System  -> ZTE ZX279131 (Cortex-A53)
+# Subtarget      -> Generic
+# Target Profile -> ZTE SKD848
+# （可选）Target Images -> 勾选 ramdisk 以同时生成 initramfs
 
-在菜单中选择对应的 **Target System** 与 **Target Profile**：
-- `ZTE ZX279131 (Cortex-A53)`：`zte_f7610u` / `zte_f7610m0`
-- `ZTE ZX279132 (Cortex-A53)`：`zte_g7615-cmcc` / `zte_hx5-fm1pro`
-- `ZTE ZX279133 (Cortex-A53)`：`zte_g7615av5` / `zte_g7611v2`
+# 或使用命令行快速生成 .config
+cat > .config <<'CFG'
+CONFIG_TARGET_zx279131=y
+CONFIG_TARGET_zx279131_generic=y
+CONFIG_TARGET_zx279131_generic_DEVICE_zte_skd848=y
+CFG
+make defconfig
 
-> 💡 如需开启 **BTF / BPF LSM（`daed` 依赖）** 或生成本机离线签名 `/www/kmods` 软件源，可执行：
-> ```bash
-> ./custom-kit/scripts/install-overlay.sh --merge-config
-> ```
-> 详见 [`custom-kit/README.md`](custom-kit/README.md)。
-
-### 4. 下载源码与编译
-
-```bash
+# 4. 下载源码包并编译
 make download -j$(nproc)
 make -j$(nproc)
 ```
 
-若编译遇到报错，可使用单线程详细输出定位问题：
+产物路径：`bin/targets/zx279131/generic/immortalwrt-zx279131-generic-zte_skd848-squashfs-sysupgrade.bin`。
 
-```bash
-make -j1 V=s
-```
+### 编译注意事项
 
-### 5. 编译产物说明
+- 修改包内 `files/` 或源码后，相关包必须带 `PKG_FILE_DEPENDS`（或删除 `build_dir/target-.../` 下旧目录），否则镜像里仍是旧内容。
+- 不要同时启用旧的 `kmod-zx279131-xpon`：它与本仓库的 `kmod-zx279131-pon` 共享 `zte,zx279131-pon` 节点，SKD848 镜像默认已禁用旧包。
+- 修改 `.config` 后如果 `make` 正在运行，必须终止后重新启动 `make`。
+- SKD848 原厂保留分区（`u-boot`/`loader`/`others`/`parameter tags`/`wlan`/`awifi`）只读保留，不要擦写。
 
-编译产物位于 `bin/targets/<target>/<subtarget>/`（如 `bin/targets/zx279131/generic/`、`bin/targets/zx279132/generic/`、`bin/targets/zx279133/generic/`）：
+## 刷机与恢复
 
-| 文件后缀 | 说明 |
-| :--- | :--- |
-| `*-factory-ubi.bin` | UBI 工厂镜像，用于首次通过 BootWeb 刷入目标分区 |
-| `*-sysupgrade.bin` | Sysupgrade 升级包，用于通过 LuCI 或 `sysupgrade` 在线保留配置升级 |
-| `*-initramfs-uImage.itb` | 内存启动调试镜像 |
+SKD848 使用 **kernel 槽模式**（`kernel1` @ 0x2200000，32 MiB，ZTE 131 供应商头 0x1e0 字节 + 64-bit FIT），rootfs/overlay 位于 `ubiconcat0/1a/1b` 拼接的 202 MiB UBI。日常升级在 LuCI 或 SSH 中使用标准 `sysupgrade`；首次从原厂切换与分区保护红线见 [docs/SKD848.md](docs/SKD848.md)。
 
----
+## 文档
 
-## 相关仓库
+- [docs/SKD848.md](docs/SKD848.md)：SKD848 设备分析（硬件、分区、DTS、PON 驱动/插件/校准、LED、Wi-Fi、硬件状态插件）。
+- [docs/SKD848-development-log.md](docs/SKD848-development-log.md)：开发记录与踩坑总结（重点：Wi-Fi 速率、PON 驱动/插件/校准移植、O5 注册验证）。
+- [docs/README.md](docs/README.md)：文档索引。
 
-- **BootWeb 引导与救砖**：[czghzh/BootWeb](https://github.com/czghzh/BootWeb)
-- **PON 用户态与 LuCI 管理**：[czghzh/openwrt-pon-userspace](https://github.com/czghzh/openwrt-pon-userspace)
-- **ImmortalWrt 上游**：[immortalwrt/immortalwrt](https://github.com/immortalwrt/immortalwrt)
-- **PonWrt 上游参考**：[pbs05/ponwrt](https://github.com/pbs05/ponwrt)
+## 致谢与许可
 
----
-
-## 许可协议
-
-本项目遵循 **GPL-2.0-only** 开源许可协议，详见 [COPYING](COPYING) 与 [LICENSES](LICENSES)。
+- 上游：[immortalwrt-wen / PonWrt](https://github.com/czghzh/immortalwrt-wen)（[czghzh](https://github.com/czghzh)）及 OpenWrt / ImmortalWrt 社区。
+- PON 驱动、PON LuCI 插件、光校准与 LED 同步实现来自 **ZWRT** 项目（本仓库 ZWRT 分支：[LotusBush/zx27913x-ZxWrt](https://github.com/LotusBush/zx27913x-ZxWrt)；ZWRT 上游：[fxfall/ZWRT](https://github.com/fxfall/ZWRT)）。
+- 硬件状态插件上游：[czghzh/luci-app-zx279131-hw](https://github.com/czghzh/luci-app-zx279131-hw)。
+- 本项目遵循各软件包原有开源许可证（GPL-2.0-only 等）。

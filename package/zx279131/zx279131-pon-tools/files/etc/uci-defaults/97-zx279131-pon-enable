@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+/etc/init.d/zx279131-pon enable
+[ -x /etc/init.d/zx279131-pon-leds ] && /etc/init.d/zx279131-pon-leds enable
+exit 0

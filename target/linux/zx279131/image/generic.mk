@@ -68,9 +68,9 @@ define Device/zte_skd848
   DEVICE_PACKAGES += kmod-gpio-button-hotplug $(ZX279131_USB_PACKAGES) \
 	kmod-mt7915e kmod-mt7915-firmware wpad-basic-mbedtls \
 	kmod-nft-bridge kmod-nf-conntrack-bridge iperf3 \
-	kmod-zx279131-xpon airoha-ponctl airoha-pond \
+	kmod-zx279131-pon zx279131-pon-tools zte-pon-calibrate \
 	luci luci-ssl default-settings-chn \
-	luci-app-pon luci-i18n-pon-zh-cn \
+	luci-app-zx279131-pon luci-i18n-zx279131-pon-zh-cn \
 	luci-app-zx279131-hw luci-i18n-zx279131-hw-zh-cn \
 	luci-i18n-base-zh-cn luci-theme-carbon luci-i18n-carbon-zh-cn \
 	luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn \

@@ -26,6 +26,7 @@
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
 #include "zx279131_eth.h"
+#include "zx279131_pon.h"
 
 static bool idm_rx_coherent = true;
 module_param(idm_rx_coherent, bool, 0644);
@@ -2245,6 +2246,94 @@ static struct platform_driver zx_eth_driver = {
 	.remove = zx_eth_remove,
 };
 module_platform_driver(zx_eth_driver);
+
+
+/* ---- ZWRT-compatible PON hook API (for zx279131-pon driver) ---- */
+static zx279131_pon_rx_fn zx_zwrt_pon_rx_fn;
+static void *zx_zwrt_pon_rx_ctx;
+
+static void zx_zwrt_pon_ops_rx_omci(void *priv, const u8 *data,
+				   unsigned int len, u16 gem_id)
+{
+	zx279131_pon_rx_fn fn = READ_ONCE(zx_zwrt_pon_rx_fn);
+
+	if (fn)
+		fn(data, len, 15, 0, (u32)gem_id << 8, 0, NULL,
+		   READ_ONCE(zx_zwrt_pon_rx_ctx));
+}
+
+static void zx_zwrt_pon_ops_rx_data(void *priv, struct napi_struct *napi,
+				    const u8 *data, unsigned int len,
+				    int src_port, u32 w0, u32 w1,
+				    u32 w2, u32 w3)
+{
+	zx279131_pon_rx_fn fn = READ_ONCE(zx_zwrt_pon_rx_fn);
+
+	if (fn)
+		fn(data, len, src_port, w0, w1, w3, napi,
+		   READ_ONCE(zx_zwrt_pon_rx_ctx));
+}
+
+static void zx_zwrt_pon_ops_set_tx_queue(void *priv, bool stop)
+{
+}
+
+static bool zx_zwrt_pon_ops_is_pon_netdev(void *priv,
+					  const struct net_device *dev)
+{
+	return dev && !strncmp(dev->name, "pon", 3);
+}
+
+static bool zx_zwrt_pon_ops_lookup_offload_bearer(void *priv, u16 vid,
+						   u8 pbit, u8 *tcont_idx,
+						   u16 *gem_id)
+{
+	return false;
+}
+
+static const struct zx279131_pon_pp_ops zx_zwrt_pon_ops = {
+	.rx_omci = zx_zwrt_pon_ops_rx_omci,
+	.rx_data = zx_zwrt_pon_ops_rx_data,
+	.set_tx_queue = zx_zwrt_pon_ops_set_tx_queue,
+	.is_pon_netdev = zx_zwrt_pon_ops_is_pon_netdev,
+	.lookup_offload_bearer = zx_zwrt_pon_ops_lookup_offload_bearer,
+};
+
+int zx279131_eth_register_pon_rx(zx279131_pon_rx_fn fn, void *ctx)
+{
+	int ret;
+
+	if (fn) {
+		WRITE_ONCE(zx_zwrt_pon_rx_fn, fn);
+		WRITE_ONCE(zx_zwrt_pon_rx_ctx, ctx);
+		ret = zx279131_eth_pon_register(&zx_zwrt_pon_ops, ctx);
+		if (ret) {
+			WRITE_ONCE(zx_zwrt_pon_rx_fn, NULL);
+			WRITE_ONCE(zx_zwrt_pon_rx_ctx, NULL);
+		}
+		return ret;
+	}
+
+	zx279131_eth_pon_unregister(READ_ONCE(zx_zwrt_pon_rx_ctx));
+	WRITE_ONCE(zx_zwrt_pon_rx_fn, NULL);
+	WRITE_ONCE(zx_zwrt_pon_rx_ctx, NULL);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(zx279131_eth_register_pon_rx);
+
+int zx279131_eth_pon_tx_gem(struct sk_buff *skb, u16 gemid,
+			    u8 tcont_slot, u8 prio)
+{
+	return zx279131_eth_pon_xmit_data(skb, tcont_slot, prio, gemid,
+					  false, false);
+}
+EXPORT_SYMBOL_GPL(zx279131_eth_pon_tx_gem);
+
+int zx279131_eth_pon_tx_omci(const u8 *frame, u32 len, u16 gemid)
+{
+	return zx279131_eth_pon_xmit_omci(frame, len, gemid);
+}
+EXPORT_SYMBOL_GPL(zx279131_eth_pon_tx_omci);
 
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("ZTE ZX279131 PP/Switch/MDIO 4-port Ethernet driver");

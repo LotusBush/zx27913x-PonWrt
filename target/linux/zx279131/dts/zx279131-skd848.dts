@@ -13,7 +13,7 @@
 	aliases {
 		serial0 = &uart0;
 		led-boot = &led_power;
-		led-failsafe = &led_fault;
+		led-failsafe = &led_los;
 		led-running = &led_power;
 		led-upgrade = &led_power;
 	};
@@ -93,21 +93,21 @@
 			color = <LED_COLOR_ID_GREEN>;
 			function = "pon";
 			gpios = <&gpio0 69 GPIO_ACTIVE_LOW>;
-			linux,default-trigger = "pon0-registration";
+			default-state = "off";
 		};
 
-		led_fault: led-fault {
+		led_los: led-los {
 			color = <LED_COLOR_ID_RED>;
-			function = LED_FUNCTION_FAULT;
+			function = "los";
 			gpios = <&gpio0 17 GPIO_ACTIVE_LOW>;
-			linux,default-trigger = "pon0-los";
+			default-state = "off";
 		};
 
-		led_wan: led-wan {
+		led_net: led-net {
 			color = <LED_COLOR_ID_GREEN>;
-			function = LED_FUNCTION_WAN;
+			function = "net";
 			gpios = <&gpio0 23 GPIO_ACTIVE_LOW>;
-			linux,default-trigger = "pon0-online";
+			default-state = "off";
 		};
 
 		led_wlan: led-wlan {
@@ -219,15 +219,12 @@
 
 &i2c0 {
 	status = "okay";
-
-	pon_bosa: pon-frontend@51 {
-		compatible = "semtech,gn28l95";
-		reg = <0x51>;
-	};
 };
 
 &pon {
-	pon-frontend = <&pon_bosa>;
+	tx-power-gpios = <&gpio0 48 GPIO_ACTIVE_LOW>;
+	bosa-i2c-bus = <&i2c0>;
+	bosa-i2c-addr = <0x51>;
 	status = "okay";
 };
 

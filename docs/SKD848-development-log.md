@@ -9,7 +9,7 @@
   - 机型接入：DTS（`target/linux/zx279131/dts/zx279131.dtsi` + `zx279131-skd848.dts`）、镜像（`image/generic.mk` + `image/skd848/*`）、board.d/脚本、feeds 与 Wi-Fi/PCIe 驱动基线。
   - PON 栈：驱动、插件、校准、LED 从 **ZWRT** 移植。
   - 硬件状态插件：来自 https://github.com/czghzh/luci-app-zx279131-hw ，适配到 ZWRT PON 驱动接口。
-- 既有提交（基线）：`1419511` 添加 SKD848（DTS/board.d/image，kernel-slot + concat UBI）、`8f884ca` feeds/wlan 校准/三段 UBI/PCIe WiFi、`f1e2252` GN28L95 paged BOSA、`5b403cb` mt76 caldata hotplug、`b50d9d9` Carbon 主题、`7c32e31` iptv/passwall、`1ff0ab2` zh-cn/hw 插件、`be77243` ucode 修复 + mt7915 EEPROM、`3198bf5` mt7915e probe 失败 panic 修复。
+- 既有提交（基线）：`71f6098` 添加 SKD848（DTS/board.d/image，kernel-slot + concat UBI）、`3c2d0b0` feeds/wlan 校准/三段 UBI/PCIe WiFi、`b385231` GN28L95 paged BOSA、`add48cd` mt76 caldata hotplug、`879891c` Carbon 主题、`10373b6` iptv/passwall、`38ace6a` zh-cn/hw 插件、`73f79af` ucode 修复 + mt7915 EEPROM、`54e8c88` mt7915e probe 失败 panic 修复。
 
 ## 2. Wi-Fi 与转发性能
 
@@ -31,7 +31,7 @@
 - 在 PonWrt `zx279131_eth.c` 末尾追加 ZWRT 接口兼容 shim：
   - `zx279131_eth_register_pon_rx()` 包装 PonWrt 的 `zx279131_pon_pp_ops` 并调用 `zx279131_eth_pon_register()`；
   - `zx279131_eth_pon_tx_gem()` 映射到 `zx279131_eth_pon_xmit_data()`，`zx279131_eth_pon_tx_omci()` 映射到 `zx279131_eth_pon_xmit_omci()`。
-- 坑 1：PonWrt eth PON RX 回调的 `src_port` 取值可能等于 15，而 ZWRT PON RX 回调用 `qidx==15` 表示 OMCI；shim 中 `rx_data` 必须固定传 qidx=8。修正提交 `5c69832`。
+- 坑 1：PonWrt eth PON RX 回调的 `src_port` 取值可能等于 15，而 ZWRT PON RX 回调用 `qidx==15` 表示 OMCI；shim 中 `rx_data` 必须固定传 qidx=8。修正提交 `b808787`。
 - 坑 2：DTS 的 `pon` 节点 `reg/reg-names` 在 PonWrt 原为 `sys_ctrl/top_crm/pin_mux/ncs_pll/pon_serdes/pon_base/efuse`，ZWRT 驱动按名字找 `pon/serdes/topcrm/sysctrl/pinmux/ncspll/efuse`，改为 ZWRT 的顺序/名称。
 - 坑 3：PonWrt 是单个 96 线 GPIO 控制器（基址 0x10d10000，`offset>>4 * 0x40`），ZWRT 是多 bank 控制器；ZWRT 的 `tx-power-gpios = <&gpio3 0>`（0x10d100c0 bit0）对应 PonWrt `<&gpio0 48>`。
 - 坑 4：PonWrt 的 `i2c-zx279131` 为轮询实现，无需 ZWRT 的 `zte,poll-mode` 属性。
@@ -43,13 +43,13 @@
 - `package/zte/zte-pon-calibrate`：把 ZWRT 的 `pon_calibrate.c`、`zte_core_common.c`、`zte_core.h`、`uci_cfg.c`、`ponctl.c`、`zte_pond.h`、`main.c`、`zte_pon.h` 收入本地 `src/`，Makefile 本地化编译（去掉对 ZWRT 其它 package 路径的依赖），DEPENDS 改为 `@TARGET_zx279131 +kmod-i2c-core`。
 - LED：复制 `target/linux/zx279131/base-files/{usr/sbin/zx279131-pon-leds,etc/init.d/zx279131-pon-leds}`；在 `97-zx279131-pon-enable` 顺带 enable pon-leds。
 - DTS LED：原 `led_fault(led-fault)` → `led_los(led-los, function "los")`、`led_wan(led-wan)` → `led_net(led-net, function "net")`，去掉 `linux,default-trigger = "pon0-*"`，加 `default-state = "off"`；`aliases.led-failsafe` 同步改 `&led_los`（否则 dtc 报 `path_references` 错误）；`01_leds` 删掉旧 `wan` netdev LED 行。
-- 菜单名：用户要求把“PON 光口接入”改成“PON”，改 `menu.d` 的 `PON Access` → `PON` 并同步 `zh_Hans` msgstr（commit `b20f26d`），ZWRT 仓库同改。
+- 菜单名：用户要求把“PON 光口接入”改成“PON”，改 `menu.d` 的 `PON Access` → `PON` 并同步 `zh_Hans` msgstr（commit `136fec1`），ZWRT 仓库同改。
 
 ### 3.3 硬件状态插件适配
 
 - 现象：PON 插件识别正常，但 `luci-app-zx279131-hw` 显示“接收光功率/温度 无法读取、PON0 未激活”。
 - 原因：hw 插件的 ucode 仍读旧驱动 debugfs `/sys/kernel/debug/zx279131-xpon/status`；新 PON 驱动的数据在 `/sys/class/net/pon0/xpon/*`（含 `bosa_ddm`）与 `zx279131-pon-mgr status-json`。
-- 处理：用 ZWRT 已适配好的 `zx279131-hw.uc`、`status.js`（5s 轮询）、`Makefile`（`PKG_FILE_DEPENDS`）覆盖 `package/custom/luci-app-zx279131-hw`（commit `1b8261f`）。
+- 处理：用 ZWRT 已适配好的 `zx279131-hw.uc`、`status.js`（5s 轮询）、`Makefile`（`PKG_FILE_DEPENDS`）覆盖 `package/custom/luci-app-zx279131-hw`（commit `c67cc43`）。
 - 坑：PonWrt 仓库同时存在 `package/luci-app-zx279131-hw`（r2）和 `package/custom/luci-app-zx279131-hw`（r1），镜像 manifest 显示实际安装的是 `custom` r1，必须改正确的副本。
 
 ## 4. 实机验证（2026-12-28）

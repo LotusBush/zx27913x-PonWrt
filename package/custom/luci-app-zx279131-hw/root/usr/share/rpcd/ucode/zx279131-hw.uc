@@ -158,53 +158,6 @@ function read_memory() {
 	return info;
 }
 
-function read_ponctl_fallback(optical) {
-	if (!access('/usr/sbin/ponctl', 'x'))
-		return;
-
-	let proc = popen('/usr/sbin/ponctl --device pon0 status --json 2>/dev/null', 'r');
-
-	if (!proc)
-		return;
-
-	let out = proc.read('all');
-
-	proc.close();
-
-	if (!out)
-		return;
-
-	try {
-		let snap = json(trim(out));
-
-		if (!snap || !snap.line)
-			return;
-
-		optical.available = true;
-		optical.configured_mode = snap.line.configured_mode || '';
-		optical.active_mode = snap.line.active_mode || '';
-		optical.optical_signal = snap.line.optical_signal === true;
-
-		if (snap.registration && snap.registration.onu_state)
-			optical.onu_state_name = snap.registration.onu_state;
-		if (snap.datapath)
-			optical.service_ready = snap.datapath.service_ready === true;
-
-		if (snap.frontend && !snap.frontend.error) {
-			optical.diag_ok = true;
-			if (snap.frontend.rx_power_dbm != null)
-				optical.rx_dbm = +snap.frontend.rx_power_dbm;
-			if (snap.frontend.tx_power_dbm != null)
-				optical.tx_dbm = +snap.frontend.tx_power_dbm;
-			if (snap.frontend.temperature_celsius != null)
-				optical.temp_c = +snap.frontend.temperature_celsius;
-			if (snap.frontend.voltage_volts != null)
-				optical.voltage_v = +snap.frontend.voltage_volts;
-		}
-	} catch (e) {
-	}
-}
-
 function read_optical() {
 	let optical = {
 		available: false,
@@ -228,65 +181,80 @@ function read_optical() {
 		voltage_v: null
 	};
 
-	let text = readfile('/sys/kernel/debug/zx279131-xpon/status');
+	// ZX279131 standalone driver: xpon attributes live per netdev and BOSA
+	// DDM is exposed via bosa_ddm; calibrated values come from pon-mgr.
+	let base = '/sys/class/net/pon0/xpon';
+	let st = read_text(base + '/onu_state');
 
-	if (!text) {
-		read_ponctl_fallback(optical);
+	if (st == null)
 		return optical;
-	}
 
 	optical.available = true;
+	optical.onu_state_name = st;
 
-	for (let line in split(text, '\n')) {
-		let m;
+	let sn = match(st, /O(\d+)/);
+	if (sn)
+		optical.onu_state = +sn[1];
 
-		m = match(line, /^configured_mode:\s*(\S+)/);
-		if (m) {
-			optical.configured_mode = m[1];
-			continue;
-		}
+	let onu_id = read_text(base + '/onu_id');
+	if (onu_id != null && onu_id != '1023') {
+		optical.onu_id_valid = true;
+		optical.onu_id = +onu_id;
+	}
 
-		m = match(line, /^active_mode:\s*(\S+)/);
-		if (m) {
-			optical.active_mode = m[1];
-			continue;
-		}
+	optical.service_ready = (st == 'O5');
 
-		m = match(line, /^optical_signal:\s*(\d+)/);
-		if (m) {
-			optical.optical_signal = (+m[1]) != 0;
-			continue;
-		}
+	let ddm = read_text(base + '/bosa_ddm') || '';
+	let m;
 
-		m = match(line, /^bosa_diag_ret:\s*(-?\d+)/);
-		if (m) {
-			optical.diag_ok = (+m[1]) == 0;
-			continue;
-		}
+	if (ddm) {
+		optical.diag_ok = true;
+		m = match(ddm, /temp_raw=(\d+)/);
+		if (m) optical.temp_raw = +m[1];
+		m = match(ddm, /vcc_raw=(\d+)/);
+		if (m) optical.voltage_raw = +m[1];
+		m = match(ddm, /bias_raw=(\d+)/);
+		if (m) optical.tx_bias_raw = +m[1];
+		m = match(ddm, /tx_raw=(\d+)/);
+		if (m) optical.tx_pwr_raw = +m[1];
+		m = match(ddm, /rx_raw=(\d+)/);
+		if (m) optical.rx_pwr_raw = +m[1];
+	}
 
-		m = match(line, /bosa_temp_raw:\s*(-?\d+)\s+voltage_raw:\s*(\d+)\s+tx_bias_raw:\s*(\d+)\s+tx_pwr_raw:\s*(\d+)\s+rx_pwr_raw:\s*(\d+)/);
-		if (m) {
-			optical.temp_raw = +m[1];
-			optical.voltage_raw = +m[2];
-			optical.tx_bias_raw = +m[3];
-			optical.tx_pwr_raw = +m[4];
-			optical.rx_pwr_raw = +m[5];
-			optical.temp_c = optical.temp_raw / 256.0;
-			optical.voltage_v = optical.voltage_raw / 10000.0;
-			continue;
-		}
+	if (optical.temp_raw != null)
+		optical.temp_c = optical.temp_raw / 256.0;
+	if (optical.voltage_raw != null)
+		optical.voltage_v = optical.voltage_raw / 10000.0;
 
-		m = match(line, /onu_state:\s*(\d+)\s+onu_id_valid:\s*(\d+)\s+onu_id:\s*(\d+)/);
-		if (m) {
-			optical.onu_state = +m[1];
-			optical.onu_id_valid = (+m[2]) != 0;
-			optical.onu_id = +m[3];
-			let sm = match(line, /service_ready:\s*(\d+)/);
-			if (sm)
-				optical.service_ready = (+sm[1]) != 0;
-			continue;
+	optical.optical_signal = (optical.rx_pwr_raw || 0) > 0;
+
+	let proc = popen('/usr/sbin/zx279131-pon-mgr status-json 2>/dev/null', 'r');
+	if (proc) {
+		let out = proc.read('all');
+		proc.close();
+		if (out) {
+			try {
+				let snap = json(trim(out));
+				if (snap) {
+					optical.configured_mode =
+						(snap.config && snap.config.mode) || '';
+					if (snap.optical) {
+						let tx = snap.optical.tx_power_dbm;
+						let rx = snap.optical.rx_power_dbm;
+						if (tx != null && tx != '')
+							optical.tx_dbm = +tx;
+						if (rx != null && rx != '')
+							optical.rx_dbm = +rx;
+					}
+				}
+			} catch (e) {
+			}
 		}
 	}
+
+	if (!optical.configured_mode)
+		optical.configured_mode = 'xgpon';
+	optical.active_mode = optical.configured_mode;
 
 	return optical;
 }
@@ -390,12 +358,27 @@ function read_pp() {
 		wifi_slots: []
 	};
 
-	let text = readfile('/sys/kernel/debug/zx279131-pp/offload');
+	let text = readfile('/sys/kernel/debug/zx279131-pp/offload') || readfile('/sys/kernel/debug/zx279131_pp_offload/status');
 
 	if (!text)
 		return pp;
 
 	pp.available = true;
+
+	let ca = match(text, /enabled=(\d+)\s+hw_cla_active=(\d+)/);
+	if (ca) {
+		pp.enabled = (+ca[1]) != 0;
+		pp.hw_cla_active = (+ca[2]) != 0;
+	}
+
+	let fc = match(text, /flows=(\d+)\s+dn=(\d+)\s+added=(\d+)\s+deleted=(\d+)\s+failed=(\d+)/);
+	if (fc) {
+		pp.flows_active = +fc[1];
+		pp.flows_added = +fc[3];
+		pp.flows_deleted = +fc[4];
+		pp.flows_failed = +fc[5];
+		pp.flows_sram = pp.flows_active;
+	}
 
 	let m;
 

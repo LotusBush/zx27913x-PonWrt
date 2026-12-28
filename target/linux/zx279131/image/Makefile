@@ -27,6 +27,15 @@ define Build/skd848-kernel-slot
 	@mv "$@.new" "$@"
 endef
 
+# SKD849 (ZX279131) kernel1 slot: same ZTE 131 vendor header (own template).
+define Build/skd849-kernel-slot
+	$(STAGING_DIR_HOST)/bin/python3 \
+		$(TOPDIR)/target/linux/zx279131/image/skd849/mk-slot.py \
+		$(TOPDIR)/target/linux/zx279131/image/skd849/skd849_slot_hdr.bin \
+		"$@" "$@.new"
+	@mv "$@.new" "$@"
+endef
+
 define Device/FitImage
   KERNEL_SUFFIX := -uImage.itb
   KERNEL = kernel-bin | libdeflate-gzip | fit-zx gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb

@@ -49,6 +49,27 @@
 		method = "smc";
 	};
 
+	nand_wclk: clock-nand-wclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <25000000>;
+		clock-output-names = "nand_wclk";
+	};
+
+	nand_xclk: clock-nand-xclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <100000000>;
+		clock-output-names = "nand_xclk";
+	};
+
+	nand_ecc_clk: clock-nand-ecc-clk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <100000000>;
+		clock-output-names = "nand_ecc_clk";
+	};
+
 	gic: interrupt-controller@500000 {
 		compatible = "arm,gic-v3";
 		#interrupt-cells = <3>;
@@ -111,6 +132,26 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
+		};
+
+		nand: nand-controller@1000000 {
+			compatible = "zxic,zx-denali-nand", "denali,denali-nand-dt";
+			reg = <0x0 0x01000000 0x0 0x80000>,
+			      <0x0 0x01080000 0x0 0x80000>;
+			reg-names = "denali_reg", "nand_data";
+			interrupts = <GIC_SPI 35 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&nand_wclk>, <&nand_xclk>, <&nand_ecc_clk>;
+			clock-names = "nand", "nand_x", "ecc";
+			bbt-use-ram;
+			nand-ecc-strength-mask = <0x300000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		boot_ctrl: syscon@10e10170 {
+			compatible = "zxic,boot-ctrl", "syscon";
+			reg = <0x0 0x10e10170 0x0 0x4>;
 		};
 
 		gpio0: gpio@10d10000 {

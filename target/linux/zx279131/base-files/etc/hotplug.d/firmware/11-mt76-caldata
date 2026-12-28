@@ -2,10 +2,10 @@
 
 . /lib/functions.sh
 
-# SKD848: MT7915 EEPROM calibration lives in the read-only "wlan" JFFS2
+# SKD848/SKD849: MT7915 EEPROM calibration lives in the read-only "wlan" JFFS2
 # partition (0x5800000, 4 MiB) as MT7915_EEPROM.bin (plus GN28L95_datas).
 # Append-only: existing f7610m0/f7610u handling below is unchanged.
-if [ "$(board_name)" = "zte,skd848" ]; then
+if [ "$(board_name)" = "zte,skd848" ] || [ "$(board_name)" = "zte,skd849" ]; then
 	case "$FIRMWARE" in
 	mediatek/mt7915_eeprom.bin|mediatek/mt7915_eeprom_dbdc.bin|mediatek/mt7916_eeprom.bin|mt7915_eeprom.bin) ;;
 	*) exit 0 ;;

@@ -21,6 +21,11 @@ zte,skd848)
 	ucidef_set_wireless 2g 'PonWrt-2.4G' none
 	ucidef_set_wireless 5g 'PonWrt-5G' none
 	;;
+zte,skd849)
+	ucidef_set_country CN
+	ucidef_set_wireless 2g 'PonWrt-2.4G' none
+	ucidef_set_wireless 5g 'PonWrt-5G' none
+	;;
 esac
 
 board_config_flush

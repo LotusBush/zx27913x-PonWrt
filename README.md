@@ -1,11 +1,11 @@
 # zx27913x-PonWrt
 
-面向 ZTE **ZX279131** 光猫的第三方 OpenWrt 固件仓库（SKD848 适配）。
+面向 ZTE **ZX279131** 光猫的第三方 OpenWrt 固件仓库（SKD848 / SKD849 适配）。
 
 > **上游项目声明**
 > 本项目基于 **immortalwrt-wen / PonWrt**（[czghzh/immortalwrt-wen](https://github.com/czghzh/immortalwrt-wen)，Linux 6.18.66 内核）。
 > 本仓库是在 immortalwrt-wen 基础上维护的第三方分支，**不是** OpenWrt/ImmortalWrt 官方仓库，也不以官方名义发布。
-> 本分支的增量：在 **ZTE/Skyworth SKD848 (ZX279131)** 上完整移植并实机验证 ZWRT 的 PON 驱动、PON LuCI 插件、GN28L95 光校准启动与 PON/LOS/NET LED 同步服务，修复 Wi-Fi flowtable 卸载与硬件状态插件的光模块读数。
+> 本分支的增量：在 **ZTE/Skyworth SKD848 (ZX279131)** 上完整移植并实机验证 ZWRT 的 PON 驱动、PON LuCI 插件、GN28L95 光校准启动与 PON/LOS/NET LED 同步服务，修复 Wi-Fi flowtable 卸载与硬件状态插件的光模块读数；新增兄弟机型 **SKD849**（ZX279131 + 并行 NAND，Denali 驱动）适配并编译固件（待实机验证）。
 >
 > 其它 ZX279131 机型（F7610U / F4610U / F7610M0 等）的适配情况请参考上游 [immortalwrt-wen](https://github.com/czghzh/immortalwrt-wen)。
 
@@ -16,8 +16,9 @@
 | SoC 平台 | 本仓库已验证机型 | Profile | 状态 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
 | ZX279131 | ZTE/Skyworth **SKD848** | `zte_skd848` | 实机验证（PON O5 + Wi-Fi） | 512 MiB DDR3、256 MiB SPI-NAND、4×GbE、MT7915 Wi-Fi 6、USB 3.0+2.0、GN28L95 BOSA。详见 [docs/SKD848.md](docs/SKD848.md) |
+| ZX279131 | ZTE/Skyworth **SKD849** | `zte_skd849` | 已编译（待实机验证） | 512 MiB DDR3、256 MiB 并行 NAND（Toshiba TC58NVG1S3H）、4×GbE、MT7915 Wi-Fi 6、USB 3.0+2.0、GN28L95 BOSA。详见 [docs/SKD849.md](docs/SKD849.md) |
 
-## SKD848 功能状态
+## 功能状态（SKD848 / SKD849）
 
 - **PON / 光模块**：使用从 **ZWRT** 项目移植的 `zx279131-pon` 驱动（`CONFIG_ZX279131_PON=m`，sysfs `/sys/class/net/pon0/xpon/*`、debugfs `/sys/kernel/debug/zx279131-pon/status`）；实机接入光纤后完成 O5 注册（ONU-ID 146，接收光功率 -21.55 dBm、发送光功率 4.08 dBm、激光器偏置 8.80 mA、光模块温度 25.0 ℃）。
 - **光校准**：从 ZWRT 移植的 `zte-pon-calibrate`，启动时由 `/etc/init.d/zx279131-pon` 在加载驱动前按原厂 `wlan` (mtd7) 的 GN28L95 ASCII 表校准（`calib_status=applied`、571 字节），读数来自原始 BOSA SFF-8472 DDM。
@@ -25,6 +26,7 @@
 - **PON 指示灯**：`zx279131-pon-leds` 服务按 DDM `rx_raw` 与 ONU 状态驱动 `green:pon` / `red:los` / `green:net`（无光 LOS 闪；有光未注册 PON 闪；O5 PON 常亮）。
 - **Wi-Fi**：MT7915 DBDC（`mt7915e`），PCIE1；`wlan`（mtd7）的 EEPROM 校准由 `skd848-caldata` 在启动早期写入 `/lib/firmware/mediatek/mt7915_eeprom*.bin`；`eeprom load fail, use default bin` 是无 efuse 板子的正常回退日志。
 - **硬件状态页**：`luci-app-zx279131-hw`（上游 [czghzh/luci-app-zx279131-hw](https://github.com/czghzh/luci-app-zx279131-hw)，本仓库适配了 ZWRT PON 驱动的 sysfs / `zx279131-pon-mgr status-json`），显示 CPU/内存/光参数/PON 状态/端口/PP offload。
+- **NAND（SKD849）**：ZX279131 Denali 并行 NAND 控制器（`zxic,zx-denali-nand`，`patches-6.18/013-mtd-denali-add-zxic-zx279131-nand.patch`），PIO 传输、按 bootloader 的 ECC/OOB 几何自适应（64 B spare、4-bit/512 B）、RAM BBT；分区布局与 SKD848 相同，Ubi 拼接 202 MiB。
 - **网络转发**：flowtable 软件卸载（fw4 `flow_offloading=1`，含 Wi-Fi AP 的 flowtable 回退）已启用；ZX279131 的 PP 硬件流表当前未使用（`hw_cla_active=0`）。
 - **默认主题 / 应用**：Carbon 默认主题、中文界面、`luci-app-iptv`、`luci-app-passwall`（含 Xray / sing-box 等；不含 shadowsocks-rust）。
 
@@ -53,18 +55,18 @@ cp feeds.conf.default feeds.conf
 ./scripts/feeds update -a
 ./scripts/feeds install -a
 
-# 3. 选择 SKD848 目标
+# 3. 选择目标（SKD848 或 SKD849）
 make menuconfig
 # Target System  -> ZTE ZX279131 (Cortex-A53)
 # Subtarget      -> Generic
-# Target Profile -> ZTE SKD848
+# Target Profile -> ZTE SKD848 或 ZTE SKD849
 # （可选）Target Images -> 勾选 ramdisk 以同时生成 initramfs
 
 # 或使用命令行快速生成 .config
 cat > .config <<'CFG'
 CONFIG_TARGET_zx279131=y
 CONFIG_TARGET_zx279131_generic=y
-CONFIG_TARGET_zx279131_generic_DEVICE_zte_skd848=y
+CONFIG_TARGET_zx279131_generic_DEVICE_zte_skd849=y   # 或 zte_skd848
 CFG
 make defconfig
 
@@ -73,7 +75,7 @@ make download -j$(nproc)
 make -j$(nproc)
 ```
 
-产物路径：`bin/targets/zx279131/generic/immortalwrt-zx279131-generic-zte_skd848-squashfs-sysupgrade.bin`。
+产物路径：`bin/targets/zx279131/generic/immortalwrt-zx279131-generic-zte_skd848-squashfs-sysupgrade.bin`（SKD849 对应 `...-zte_skd849-...`）。
 
 ### 编译注意事项
 
@@ -84,12 +86,13 @@ make -j$(nproc)
 
 ## 刷机与恢复
 
-SKD848 使用 **kernel 槽模式**（`kernel1` @ 0x2200000，32 MiB，ZTE 131 供应商头 0x1e0 字节 + 64-bit FIT），rootfs/overlay 位于 `ubiconcat0/1a/1b` 拼接的 202 MiB UBI。日常升级在 LuCI 或 SSH 中使用标准 `sysupgrade`；首次从原厂切换与分区保护红线见 [docs/SKD848.md](docs/SKD848.md)。
+SKD848 / SKD849 使用 **kernel 槽模式**（`kernel1` @ 0x2200000，32 MiB，ZTE 131 供应商头 0x1e0 字节 + 64-bit FIT），rootfs/overlay 位于 `ubiconcat0/1a/1b` 拼接的 202 MiB UBI。日常升级在 LuCI 或 SSH 中使用标准 `sysupgrade`；首次从原厂切换与分区保护红线见 [docs/SKD848.md](docs/SKD848.md)。
 
 ## 文档
 
 - [docs/SKD848.md](docs/SKD848.md)：SKD848 设备分析（硬件、分区、DTS、PON 驱动/插件/校准、LED、Wi-Fi、硬件状态插件）。
 - [docs/SKD848-development-log.md](docs/SKD848-development-log.md)：开发记录与踩坑总结（重点：Wi-Fi 速率、PON 驱动/插件/校准移植、O5 注册验证）。
+- [docs/SKD849.md](docs/SKD849.md)：SKD849 设备说明（并行 NAND / Denali 补丁、DTS/分区、镜像构建与验证状态）。
 - [docs/README.md](docs/README.md)：文档索引。
 
 ## 致谢与许可

@@ -12,6 +12,9 @@ zte,f7610u)
 zte,skd848)
 	ucidef_set_led_netdev "wlan" "WLAN" "green:wlan" "phy1-ap0" "link tx rx"
 	;;
+zte,skd849)
+	ucidef_set_led_netdev "wlan" "WLAN" "green:wlan" "phy1-ap0" "link tx rx"
+	;;
 esac
 
 board_config_flush

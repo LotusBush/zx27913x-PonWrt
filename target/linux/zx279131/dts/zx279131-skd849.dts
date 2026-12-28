@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/dts-v1/;
+
+#include "zx279131.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	model = "SKD849 (ZX279131)";
+	compatible = "zte,skd849", "zte,zx279131";
+
+	aliases {
+		serial0 = &uart0;
+		led-boot = &led_power;
+		led-failsafe = &led_los;
+		led-running = &led_power;
+		led-upgrade = &led_power;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootargs = "console=ttyAMA0,115200n8 earlycon=zteuart,mmio32,0x10d0d000";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x20000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* Same placement as zte_f7610m0/zte_f7610u: keep the PP pool and
+		 * rings at the top of the 512 MiB DRAM, well clear of the kernel
+		 * load/run address 0x80200000 (a pool at 0x80000000 overlapped the
+		 * kernel image and its pages were written by the PP hardware). */
+		pp_pool: pp-pool@9cc00000 {
+			reg = <0x0 0x9cc00000 0x0 0x01900000>;
+		};
+
+		pp_rings: pp-rings@9e500000 {
+			reg = <0x0 0x9e500000 0x0 0x00300000>;
+			no-map;
+		};
+	};
+
+	/* Concatenate the three reclaimable parallel-NAND spans into a single
+	 * 202 MiB (0x0ca00000) shared "ubi" MTD partition ("linux,ubi").
+	 * wlan 4 MiB @0x5800000 is preserved read-only: it holds JFFS2
+	 * calibration files MT7915_EEPROM.bin and GN28L95_datas/*.txt.
+	 *  - u-boot:      2 MiB @ 0x00000000 (stock U-Boot + env @0x180000)
+	 *  - loader:      2 MiB @ 0x00200000 (kernel0 front; ZTE slot 0x1e0 + FIT)
+	 *  - ubiconcat0: 30 MiB @ 0x00400000 (kernel0 tail)
+	 *  - kernel1:    32 MiB @ 0x02200000 (WRT kernel ZTE slot 0x1e0 + FIT)
+	 *  - others:      6 MiB @ 0x04200000 (BootImageNum=0, read-only)
+	 *  - parameter tags: 4 MiB @ 0x04800000 (read-only)
+	 *  - ubiconcat1a: 12 MiB @ 0x04c00000 (usercfg + middleware)
+	 *  - wlan:        4 MiB @ 0x05800000 (read-only, JFFS2 calibration)
+	 *  - ubiconcat1b: 160 MiB @ 0x05c00000 (phoneapp..plugin_data)
+	 *  - awifi:       4 MiB @ 0x0fc00000 (read-only)
+	 */
+	ubi-concat {
+		compatible = "mtd-concat";
+		devices = <&ubiconcat0 &ubiconcat1a &ubiconcat1b>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				compatible = "linux,ubi";
+				label = "ubi";
+				reg = <0x00000000 0x0ca00000>;
+			};
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led_power: led-power {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_POWER;
+			gpios = <&gpio0 42 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+
+		led_pon: led-pon {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "pon";
+			gpios = <&gpio0 69 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led_los: led-los {
+			color = <LED_COLOR_ID_RED>;
+			function = "los";
+			gpios = <&gpio0 17 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led_net: led-net {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "net";
+			gpios = <&gpio0 23 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led_wlan: led-wlan {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN;
+			gpios = <&gpio0 72 GPIO_ACTIVE_LOW>;
+		};
+
+		led_wps: led-wps {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WPS;
+			gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
+		};
+
+		led_phone: led-phone {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "phone";
+			gpios = <&gpio0 21 GPIO_ACTIVE_LOW>;
+		};
+
+		led_usb1: led-usb1 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_USB;
+			function-enumerator = <1>;
+			gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "usbport";
+			trigger-sources = <&usb3_port1>;
+		};
+
+		led_usb2: led-usb2 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_USB;
+			function-enumerator = <2>;
+			gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "usbport";
+			trigger-sources = <&usb2_port1>;
+		};
+
+		led_usb1_sib: led-usb1-sib {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_USB;
+			function-enumerator = <3>;
+			gpios = <&gpio0 52 GPIO_ACTIVE_LOW>;
+		};
+
+		led_usb2_sib: led-usb2-sib {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_USB;
+			function-enumerator = <4>;
+			gpios = <&gpio0 49 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <20>;
+
+		reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+	};
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&eth0 {
+	memory-region = <&pp_pool>, <&pp_rings>;
+	status = "okay";
+};
+
+&pcie0 {
+	status = "okay";
+
+	pcie@0,0 {
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+		reg = <0x0000 0 0 0 0>;
+
+		wifi@0,0 {
+			compatible = "mediatek,mt76";
+			reg = <0x0000 0 0 0 0>;
+		};
+	};
+};
+
+&pcie1 {
+	status = "okay";
+
+	pcie@0,0 {
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+		reg = <0x0000 0 0 0 0>;
+
+		wifi@0,0 {
+			compatible = "mediatek,mt76";
+			reg = <0x0000 0 0 0 0>;
+		};
+	};
+};
+
+&i2c0 {
+	status = "okay";
+};
+
+&pon {
+	tx-power-gpios = <&gpio0 48 GPIO_ACTIVE_LOW>;
+	bosa-i2c-bus = <&i2c0>;
+	bosa-i2c-addr = <0x51>;
+	status = "okay";
+};
+
+&usb3 {
+	status = "okay";
+};
+
+&usb2 {
+	status = "okay";
+};
+
+/*
+ * SKD849 uses the ZX279131 Denali parallel NAND controller (0x01000000,
+ * NAND 0x01080000), 256 MiB Toshiba TC58NVG1S3H: 2 KiB pages, 64 B OOB.
+ * Same physical partition map as SKD848:
+ *  - u-boot:      2 MiB @ 0x00000000 (stock U-Boot + env @0x180000)
+ *  - loader:      2 MiB @ 0x00200000 (kernel0 front; ZTE slot 0x1e0 + FIT)
+ *  - ubiconcat0: 30 MiB @ 0x00400000 (kernel0 tail)
+ *  - kernel1:    32 MiB @ 0x02200000 (WRT kernel ZTE slot 0x1e0 + FIT)
+ *  - others:      6 MiB @ 0x04200000 (BootImageNum=0, read-only)
+ *  - parameter tags: 4 MiB @ 0x04800000 (read-only)
+ *  - ubiconcat1a: 12 MiB @ 0x04c00000 (usercfg + middleware)
+ *  - wlan:        4 MiB @ 0x05800000 (read-only, JFFS2 calibration)
+ *  - ubiconcat1b: 160 MiB @ 0x05c00000 (phoneapp..plugin_data)
+ *  - awifi:       4 MiB @ 0x0fc00000 (read-only)
+ */
+&nand {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "u-boot";
+			reg = <0x00000000 0x00200000>;
+			read-only;
+		};
+
+		partition@200000 {
+			label = "loader";
+			reg = <0x00200000 0x00200000>;
+			read-only;
+		};
+
+		ubiconcat0: partition@400000 {
+			label = "ubiconcat0";
+			reg = <0x00400000 0x01e00000>;
+		};
+
+		partition@2200000 {
+			label = "kernel1";
+			reg = <0x02200000 0x02000000>;
+		};
+
+		partition@4200000 {
+			label = "others";
+			reg = <0x04200000 0x00600000>;
+			read-only;
+		};
+
+		partition@4800000 {
+			label = "parameter tags";
+			reg = <0x04800000 0x00400000>;
+			read-only;
+		};
+
+		ubiconcat1a: partition@4c00000 {
+			label = "ubiconcat1a";
+			reg = <0x04c00000 0x00c00000>;
+		};
+
+		partition@5800000 {
+			label = "wlan";
+			reg = <0x05800000 0x00400000>;
+			read-only;
+		};
+
+		ubiconcat1b: partition@5c00000 {
+			label = "ubiconcat1b";
+			reg = <0x05c00000 0x0a000000>;
+		};
+
+		partition@fc00000 {
+			label = "awifi";
+			reg = <0x0fc00000 0x00400000>;
+			read-only;
+		};
+	};
+};

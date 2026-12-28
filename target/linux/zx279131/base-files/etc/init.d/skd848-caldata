@@ -7,7 +7,7 @@ START=05
 
 boot() {
 	. /lib/functions.sh
-	[ "$(board_name)" = "zte,skd848" ] || return 0
+	case "$(board_name)" in zte,skd848|zte,skd849) ;; *) return 0 ;; esac
 
 	[ -e /lib/firmware/mediatek/mt7915_eeprom_dbdc.bin ] && return 0
 	[ -e /lib/firmware/mediatek/mt7915_eeprom.bin ] && return 0

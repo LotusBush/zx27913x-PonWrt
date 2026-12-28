@@ -14,6 +14,9 @@ zte,f7610m0)
 zte,skd848)
 	def_equip='SKD848'
 	;;
+zte,skd849)
+	def_equip='SKD849'
+	;;
 *)
 	def_equip='F7610U'
 	;;

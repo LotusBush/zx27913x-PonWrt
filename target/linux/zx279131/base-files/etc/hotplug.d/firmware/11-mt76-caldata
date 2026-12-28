@@ -18,19 +18,28 @@ if [ "$(board_name)" = "zte,skd848" ] || [ "$(board_name)" = "zte,skd849" ]; the
 		exit 1
 	}
 	src=""
-	for cand in "$mnt/MT7915_EEPROM.bin" "$mnt/caldata/MT7915_EEPROM.bin" "$mnt/caldata"; do
-		[ -s "$cand" ] && { src="$cand"; break; }
+	kind=""
+	for cand in "$mnt/MT7916_EEPROM.bin" "$mnt/caldata/MT7916_EEPROM.bin"; do
+		[ -s "$cand" ] && { src="$cand"; kind="7916"; break; }
 	done
+	if [ -z "$src" ]; then
+		for cand in "$mnt/MT7915_EEPROM.bin" "$mnt/caldata/MT7915_EEPROM.bin" "$mnt/caldata"; do
+			[ -s "$cand" ] && { src="$cand"; kind="7915"; break; }
+		done
+	fi
 	if [ -n "$src" ]; then
-		# mt7915e asks for mt7915_eeprom.bin (single band) or
-		# mt7915_eeprom_dbdc.bin (DBDC); provide whichever is requested.
-		dst="/lib/firmware/mediatek/mt7915_eeprom.bin"
-		mkdir -p "${dst%/*}"
-		cp -f "$src" "$dst" && chmod 0644 "$dst"
-		cp -f "$src" /lib/firmware/mediatek/mt7915_eeprom_dbdc.bin && \
-			chmod 0644 /lib/firmware/mediatek/mt7915_eeprom_dbdc.bin
-		[ "$FIRMWARE" != "mediatek/mt7916_eeprom.bin" ] || \
-			cp -f "$src" /lib/firmware/mediatek/mt7916_eeprom.bin
+		mkdir -p /lib/firmware/mediatek
+		if [ "$kind" = "7916" ]; then
+			cp -f "$src" /lib/firmware/mediatek/mt7916_eeprom.bin && \
+				chmod 0644 /lib/firmware/mediatek/mt7916_eeprom.bin
+		else
+			# mt7915e asks for mt7915_eeprom.bin (single band) or
+			# mt7915_eeprom_dbdc.bin (DBDC); provide whichever is requested.
+			dst="/lib/firmware/mediatek/mt7915_eeprom.bin"
+			cp -f "$src" "$dst" && chmod 0644 "$dst"
+			cp -f "$src" /lib/firmware/mediatek/mt7915_eeprom_dbdc.bin && \
+				chmod 0644 /lib/firmware/mediatek/mt7915_eeprom_dbdc.bin
+		fi
 	fi
 	umount "$mnt" 2>/dev/null
 	rmdir "$mnt" 2>/dev/null

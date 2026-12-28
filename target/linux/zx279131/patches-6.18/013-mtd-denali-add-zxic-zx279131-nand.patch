@@ -1,5 +1,5 @@
 diff --git a/drivers/mtd/nand/raw/denali.c b/drivers/mtd/nand/raw/denali.c
-index fa2439c..d9ca1a2 100644
+index fa2439c..706bab0 100644
 --- a/drivers/mtd/nand/raw/denali.c
 +++ b/drivers/mtd/nand/raw/denali.c
 @@ -12,9 +12,13 @@
@@ -325,13 +325,13 @@ index fa2439c..d9ca1a2 100644
  		denali->dma_avail = true;
  
  	if (denali->dma_avail) {
-@@ -1336,6 +1561,36 @@ int denali_init(struct denali_controller *denali)
+@@ -1336,6 +1561,40 @@ int denali_init(struct denali_controller *denali)
  		denali->oob_skip_bytes = ioread32(denali->reg +
  						  SPARE_AREA_SKIP_BYTES);
  
 +	if (denali->caps & DENALI_CAP_ZTE_AUTO_ECC) {
 +		u32 ecc_corr = ioread32(denali->reg + ECC_CORRECTION);
-+		u32 step = ioread32(denali->reg + CFG_DATA_BLOCK_SIZE);
++		u32 step = ioread32(denali->reg + CFG_DATA_BLOCK_SIZE) & 0xffff;
 +		u32 main_sz = FIELD_GET(DEVICE_MAIN_AREA_SIZE__VALUE,
 +					ioread32(denali->reg +
 +						 DEVICE_MAIN_AREA_SIZE));
@@ -339,6 +339,10 @@ index fa2439c..d9ca1a2 100644
 +					 ioread32(denali->reg +
 +						  DEVICE_SPARE_AREA_SIZE));
 +		u32 strength = FIELD_GET(ECC_CORRECTION__VALUE, ecc_corr);
++
++		dev_info(denali->dev,
++			 "ZTE boot ECC regs: corr=0x%08x step=%u main=%u spare=%u\n",
++			 ecc_corr, step, main_sz, spare_sz);
 +
 +		/*
 +		 * Keep the ECC geometry programmed by the bootloader even when

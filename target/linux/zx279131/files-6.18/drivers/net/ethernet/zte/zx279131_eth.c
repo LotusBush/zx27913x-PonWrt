@@ -2269,8 +2269,11 @@ static void zx_zwrt_pon_ops_rx_data(void *priv, struct napi_struct *napi,
 {
 	zx279131_pon_rx_fn fn = READ_ONCE(zx_zwrt_pon_rx_fn);
 
+	/* ZWRT PON RX callback only distinguishes qidx 15 (OMCI) from
+	 * data; always pass a data queue index here. */
+	(void)src_port;
 	if (fn)
-		fn(data, len, src_port, w0, w1, w3, napi,
+		fn(data, len, 8, w0, w1, w3, napi,
 		   READ_ONCE(zx_zwrt_pon_rx_ctx));
 }
 

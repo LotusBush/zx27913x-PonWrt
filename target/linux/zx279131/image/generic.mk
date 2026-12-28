@@ -98,7 +98,7 @@ define Device/zte_skd849
   IMAGES := sysupgrade.bin
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
   DEVICE_PACKAGES += kmod-gpio-button-hotplug $(ZX279131_USB_PACKAGES) \
-	kmod-mt7915e kmod-mt7915-firmware wpad-basic-mbedtls \
+	kmod-mt7915e kmod-mt7915-firmware kmod-mt7916-firmware wpad-basic-mbedtls \
 	kmod-nft-bridge kmod-nf-conntrack-bridge iperf3 \
 	kmod-zx279131-pon zx279131-pon-tools zte-pon-calibrate \
 	luci luci-ssl default-settings-chn \

@@ -1,5 +1,5 @@
 diff --git a/drivers/mtd/nand/raw/denali.c b/drivers/mtd/nand/raw/denali.c
-index fa2439c..5fbf370 100644
+index fa2439c..d9ca1a2 100644
 --- a/drivers/mtd/nand/raw/denali.c
 +++ b/drivers/mtd/nand/raw/denali.c
 @@ -12,9 +12,13 @@
@@ -325,12 +325,11 @@ index fa2439c..5fbf370 100644
  		denali->dma_avail = true;
  
  	if (denali->dma_avail) {
-@@ -1336,6 +1561,30 @@ int denali_init(struct denali_controller *denali)
+@@ -1336,6 +1561,36 @@ int denali_init(struct denali_controller *denali)
  		denali->oob_skip_bytes = ioread32(denali->reg +
  						  SPARE_AREA_SKIP_BYTES);
  
 +	if (denali->caps & DENALI_CAP_ZTE_AUTO_ECC) {
-+		u32 ecc_en = ioread32(denali->reg + ECC_ENABLE);
 +		u32 ecc_corr = ioread32(denali->reg + ECC_CORRECTION);
 +		u32 step = ioread32(denali->reg + CFG_DATA_BLOCK_SIZE);
 +		u32 main_sz = FIELD_GET(DEVICE_MAIN_AREA_SIZE__VALUE,
@@ -341,15 +340,22 @@ index fa2439c..5fbf370 100644
 +						  DEVICE_SPARE_AREA_SIZE));
 +		u32 strength = FIELD_GET(ECC_CORRECTION__VALUE, ecc_corr);
 +
-+		if ((ecc_en & ECC_ENABLE__FLAG) &&
-+		    FIELD_GET(ECC_CORRECTION__ERASE_THRESHOLD, ecc_corr) == 1 &&
-+		    step == 512 && (strength == 4 || strength == 8) &&
++		/*
++		 * Keep the ECC geometry programmed by the bootloader even when
++		 * ECC_ENABLE has been cleared again (e.g. the ZTE loader does a
++		 * final raw read before jumping to the kernel).  ECC itself is
++		 * re-enabled below; only the geometry registers matter here.
++		 */
++		if (step == 512 && (strength == 4 || strength == 8) &&
 +		    main_sz >= 512 && is_power_of_2(main_sz) &&
 +		    spare_sz >= 32 && spare_sz <= 1024) {
 +			denali->boot_ecc_step = step;
 +			denali->boot_ecc_strength = strength;
 +			denali->boot_main_size = main_sz;
 +			denali->boot_spare_size = spare_sz;
++			dev_info(denali->dev,
++				 "ZTE boot ECC geometry: %u-bit/%uB main=%u spare=%u\n",
++				 strength, step, main_sz, spare_sz);
 +		}
 +	}
 +

@@ -15,7 +15,6 @@
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/netdevice.h>
-#include <linux/rtnetlink.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_mdio.h>
@@ -288,81 +287,6 @@ static void zx_hw_reset_and_clks(struct zx_eth *eth)
 	}
 }
 
-/* Vendor stock switch_brg_init does not isolate ports 0..6: the hardware
- * Switch forwards L2 frames directly between ports in the same broadcast
- * domain. Upstream globally isolated every physical/IDM port to Port 0
- * (PP_CLA), forcing all L2 switching through Linux bridge/CPU.
- * Program SW_BRG_ISOLATE (per-port egress port mask: bit q = port q allowed)
- * according to current Linux bridge membership, so:
- *   - ports in the same bridge (e.g. lan1/lan2/lan3 + Wi-Fi APs) forward
- *     L2 frames in hardware with zero CPU involvement;
- *   - a port used as WAN (no bridge master, or a different bridge) stays
- *     isolated from LAN ports and only reaches Port 0 (PP/CPU).
- * Wi-Fi APs attach to Switch through IDM ports 8/9. */
-static void zx_switch_brg_sync_work(struct work_struct *work)
-{
-	struct zx_eth *eth = container_of(to_delayed_work(work),
-					  struct zx_eth, brg_work);
-	struct net_device *wifi_ap[4];
-	struct net_device *ndev;
-	const struct net_device *master[5];
-	u32 mask[10];
-	int i, j, nwifi = 0;
-
-	rtnl_lock();
-	for_each_netdev(&init_net, ndev) {
-		if (nwifi < ARRAY_SIZE(wifi_ap) &&
-		    !strncmp(ndev->name, "phy", 3) &&
-		    strstr(ndev->name, "-ap"))
-			wifi_ap[nwifi++] = ndev;
-	}
-	for (i = 0; i < ZX_NR_PORTS; i++)
-		master[i] = eth->ports[i] ? netdev_master_upper_dev_get(eth->ports[i]->ndev) : NULL;
-
-	/* Port 0 (PP/PON) can reach every LAN and IDM port (upstream 0x31e). */
-	mask[0] = 0x31eU;
-	mask[7] = 0x001U;
-	mask[8] = 0x001U;
-	mask[9] = 0x001U;
-
-	for (i = 0; i < ZX_NR_PORTS; i++) {
-		u32 m = BIT(0);
-		bool has_wifi = false;
-
-		if (master[i]) {
-			for (j = 0; j < ZX_NR_PORTS; j++) {
-				if (j != i && eth->ports[j] &&
-				    netdev_master_upper_dev_get(eth->ports[j]->ndev) == master[i])
-					m |= BIT(j);
-			}
-			for (j = 0; j < nwifi; j++) {
-				if (netdev_master_upper_dev_get(wifi_ap[j]) == master[i]) {
-					has_wifi = true;
-					break;
-				}
-			}
-		}
-		if (has_wifi)
-			m |= BIT(8) | BIT(9);
-		mask[i + 1] = m;
-		if (has_wifi) {
-			for (j = 1; j <= ZX_NR_PORTS; j++) {
-				if (mask[j] & BIT(i + 1)) {
-					mask[8] |= BIT(j);
-					mask[9] |= BIT(j);
-				}
-			}
-		}
-	}
-	rtnl_unlock();
-
-	for (i = 0; i <= 9; i++) {
-		if (sw_r(eth, SW_BRG_ISOLATE(i)) != mask[i])
-			sw_w(eth, SW_BRG_ISOLATE(i), mask[i]);
-	}
-	schedule_delayed_work(&eth->brg_work, 2 * HZ);
-}
-
 static void zx_switch_init(struct zx_eth *eth)
 {
 	u32 efuse_mode = 0;
@@ -399,34 +323,34 @@ static void zx_switch_init(struct zx_eth *eth)
 	sw_w(eth, 0x14788, 0x10041505U);
 
 	/* BRG init (from U-Boot + plat.ko + tm.ko DOPC port 0 forward) */
-	/* OEM fixed-form BRG core (F7610M switch_brg_init@0xcbe0 and SKD849
-	 * stock switch_brg_init@0x378158 agree value-by-value). */
 	sw_w(eth, SW_BRG_EN, 0x002003ff);
-	sw_w(eth, SW_BRG_CFG340, 0x155557ff);
-	sw_w(eth, SW_BRG_CFG344, 0x00000018);
-	sw_w(eth, SW_BRG_CFG380, 0x00000319);
+	sw_w(eth, SW_BRG_CFG340, 0x3d5ff7ff);
+	sw_w(eth, SW_BRG_CFG344, 0x0000001e);
+	sw_w(eth, SW_BRG_CFG380, 0x0000031f);
 	sw_w(eth, SW_BRG_CFG63C, 0xaaaaaaaa);
-	sw_w(eth, SW_BRG_CFG1C0, 0x000003ff);
+	sw_w(eth, SW_BRG_CFG1C0, 0x000000ff);
 	sw_w(eth, SW_BRG_CFG1C4, 0x00055555);
 	sw_w(eth, SW_BRG_AGING, 0x000bf874);
-	sw_w(eth, SW_BRG_CFG2C0, 0xffffffff);
+	sw_w(eth, SW_BRG_CFG2C0, 0xfffffcfe);
 	sw_w(eth, SW_BRG_CFG300, 0x00ffffff);
-	sw_w(eth, SW_BRG_CFG304, 0x00000018);
-	sw_w(eth, SW_BRG_CFG50, 0xfffffffa);
+	sw_w(eth, SW_BRG_CFG304, 0xffffffff);
+	sw_w(eth, SW_BRG_CFG50, 0xffffffff);
 	sw_w(eth, SW_BRG_CFG14, 0x01000000);
 	sw_w(eth, SW_BRG_CFG1C, 0x00078001);
 	sw_w(eth, SW_BRG_CFG8, 0x00260000);
 
-	/* Safe initial per-port egress masks (all physical/IDM ports to PP port0
-	 * only). zx_switch_brg_sync_work() dynamically opens hardware L2
-	 * forwarding between ports that belong to the same Linux bridge, per
-	 * vendor switch_brg_init baseline (ports 0..6 unrestricted by default). */
-	sw_w(eth, SW_BRG_ISOLATE(0), 0x31eU);
+	/*
+	 * Isolate physical ports 1..4 from each other so all L2 switching
+	 * goes through Linux bridge/netdev, allowing any port to serve as WAN.
+	 * Keep Port 0 (PP_DOPC) able to forward offloaded downstream frames to ports 1..4 and 8..9.
+	 * Restrict IDM Ports 8..9 to forward only to Port 0 (PP_CLA).
+	 */
+	sw_w(eth, SW_BRG_ISOLATE(0), 0x31e);
 	for (i = 1; i <= ZX_NR_PORTS; i++)
-		sw_w(eth, SW_BRG_ISOLATE(i), 0x001U);
-	sw_w(eth, SW_BRG_ISOLATE(7), 0x001U);
-	sw_w(eth, SW_BRG_ISOLATE(8), 0x001U);
-	sw_w(eth, SW_BRG_ISOLATE(9), 0x001U);
+		sw_w(eth, SW_BRG_ISOLATE(i), 0x001);
+	sw_w(eth, SW_BRG_ISOLATE(7), 0x001);
+	sw_w(eth, SW_BRG_ISOLATE(8), 0x001);
+	sw_w(eth, SW_BRG_ISOLATE(9), 0x001);
 
 	/* SDET & SADM (matches tm_switch_sdet_initial & tm_switch_sadm_initial) */
 	sw_w(eth, 0x04000, 0x3000000cU);
@@ -623,36 +547,56 @@ static void zx_pp_init(struct zx_eth *eth)
 	for (i = 4; i < 8; i++)
 		pp_w(eth, 0x000a0 + i * 4, 0x8100);
 
-	/* OEM fixed-form PP RED/CLA subsystem (SKD849 stock pp_red_init@0x372618,
-	 * pp_cla_init@0x372c1c; F7610M official pp_cla_init@0x87c8 agrees).
-	 * RED helper 0x3723d8(q, &{p0,p1,p2,p3}, ram_id) writes (ram_id<<22)|q
-	 * to 0x0c014 and P0 last to commit.  OEM programs ram_id=0 (0x108 queues)
-	 * and ram_id=6 (9 ports), all {0x00800400,0,0,0}; no ram_id=1/2 loops.
-	 * Do not mix with upstream's CLA trap-mode context. */
+	/* RED queue config (matches tm.ko tm_pp_red_initial & plat.ko pp_red_init;
+	 * always write P3..P1 before P0 since P0 triggers indirect RAM commit).
+	 */
 	for (q = 0; q < 0x108; q++) {
+		u32 p0 = (q < 8) ? ((2047U << 11) | 64U) : ((3072U << 11) | 32U);
+
 		readl_poll_timeout(eth->pp + PP_RED_BUSY, stat, stat & 1, 1, 5000);
 		pp_w(eth, PP_RED_CMD, q);
 		pp_w(eth, PP_RED_P3, 0);
 		pp_w(eth, PP_RED_P2, 0);
 		pp_w(eth, PP_RED_P1, 0);
-		pp_w(eth, PP_RED_P0, 0x00800400U);
+		pp_w(eth, PP_RED_P0, p0);
 	}
-	for (q = 0; q < 9; q++) {
+	for (q = 0; q < 0x108; q++) {
 		readl_poll_timeout(eth->pp + PP_RED_BUSY, stat, stat & 1, 1, 5000);
-		pp_w(eth, PP_RED_CMD, (6U << 22) | q);
+		pp_w(eth, PP_RED_CMD, 0x00800000U | q);
 		pp_w(eth, PP_RED_P3, 0);
 		pp_w(eth, PP_RED_P2, 0);
 		pp_w(eth, PP_RED_P1, 0);
-		pp_w(eth, PP_RED_P0, 0x00800400U);
+		pp_w(eth, PP_RED_P0, (512U << 13) | 32U);
 	}
-	/* OEM pp_red_init@0x372694/0x3726ac writes 0x0c004=0x8 and 0x0c060=0x7;
-	 * 0x0c040/0x0c070/0x0c074 are upstream-only and must not be written. */
-	pp_w(eth, 0x0c004, 0x00000008U);
+	for (q = 0; q < 0x100; q++) {
+		readl_poll_timeout(eth->pp + PP_RED_BUSY, stat, stat & 1, 1, 5000);
+		pp_w(eth, PP_RED_CMD, 0x01000000U | q);
+		pp_w(eth, PP_RED_P3, 0x00000020U);
+		pp_w(eth, PP_RED_P2, 0x00100200U);
+		pp_w(eth, PP_RED_P1, 0x0100ff80U);
+		pp_w(eth, PP_RED_P0, 0xff803fffU);
+	}
+	for (q = 0; q < 9; q++) {
+		readl_poll_timeout(eth->pp + PP_RED_BUSY, stat, stat & 1, 1, 5000);
+		pp_w(eth, PP_RED_CMD, 0x01800000U | q);
+		pp_w(eth, PP_RED_P3, 0);
+		pp_w(eth, PP_RED_P2, 0);
+		pp_w(eth, PP_RED_P1, 0);
+		pp_w(eth, PP_RED_P0, (3072U << 12) | 64U);
+	}
+	pp_w(eth, 0x0c040, 0x000003ffU);
+	pp_w(eth, 0x0c070, 0x00001fffU);
+	pp_w(eth, 0x0c074, (0x3fffU << 15) | 0x1fffU);
+	pp_w(eth, 0x0c004, 0x0000001eU);
 	pp_w(eth, 0x0c060, 0x00000007U);
 
-	/* OEM CLA fixed form: CFG0=0x3812, CFG1=0x4; no CFG2/EN/OTH_IDX/OUTSPACE */
-	pp_w(eth, PP_CLA_CFG0, 0x00003812U);
-	pp_w(eth, PP_CLA_CFG1, 0x4);
+	/* CLA (enable dn_unicast_ctrl | dn_multicast_ctrl | dn_broadcast_ctrl for CPU trap) */
+	pp_w(eth, PP_CLA_CFG0, 0x00037892U);
+	pp_w(eth, PP_CLA_CFG1, 0x2);
+	pp_w(eth, PP_CLA_CFG2, 0x7fff479eU);
+	pp_w(eth, PP_CLA_EN, 0x1);
+	pp_w(eth, 0x04134, 0xe0000000U); /* Downstream OMCI -> CPU queue 7 (Ring 15) */
+	pp_w(eth, 0x04488, 0x7fff7fffU); /* Upstream MTU */
 
 	/* UADM & QMG */
 	pp_w(eth, 0x08044, 0x00fac688U);
@@ -719,8 +663,7 @@ static void zx_pp_init(struct zx_eth *eth)
 	pp_w(eth, PP_BMU_ALLOC_KICK, 0);
 
 	/* DMA */
-	/* OEM pp_dma_init@0x3722e4: no PP_DMA_CFG(0x18000) write; adds 0x18340
-	 * and 0x18394.  Keep DMA_INT_EN for Linux RX/TX interrupt delivery. */
+	pp_w(eth, PP_DMA_CFG, 0x003f6564);
 	pp_w(eth, PP_DMA_CFG04, 0x7f);
 	pp_w(eth, PP_DMA_INT_EN, 0xffffffff);
 	pp_w(eth, PP_DMA_CFG28, 1);
@@ -729,9 +672,7 @@ static void zx_pp_init(struct zx_eth *eth)
 	pp_w(eth, PP_DMA_CFG34, 0x80);
 	pp_w(eth, PP_DMA_CFG20, 0x40);
 	pp_w(eth, PP_DMA_CFG24, 0x40);
-	pp_w(eth, PP_DMA_CFG3C, 0x00200020);
-	pp_w(eth, 0x18340, 0x00111f11U);
-	pp_w(eth, 0x18394, 0x01060103U);
+	pp_w(eth, PP_DMA_CFG3C, 0x00400040);
 	pp_w(eth, PP_DMA_TX0_PA, (u32)eth->tx0_pa);
 	pp_w(eth, PP_DMA_TX1_PA, (u32)eth->tx1_pa);
 
@@ -1173,8 +1114,7 @@ static int zx_port_stop(struct net_device *ndev)
 	mutex_unlock(&eth->open_lock);
 
 	if (last_closed) {
-		cancel_delayed_work_sync(&eth->brg_work);
-	cancel_delayed_work_sync(&eth->phy_work);
+		cancel_delayed_work_sync(&eth->phy_work);
 		hrtimer_cancel(&eth->tx_timer);
 	}
 	return 0;
@@ -1790,7 +1730,6 @@ static int zx_eth_probe(struct platform_device *pdev)
 	mutex_init(&eth->mdio_lock);
 	mutex_init(&eth->open_lock);
 	INIT_DELAYED_WORK(&eth->phy_work, zx_phy_poll_work);
-	INIT_DELAYED_WORK(&eth->brg_work, zx_switch_brg_sync_work);
 	hrtimer_setup(&eth->tx_timer, zx_tx_timer_fn,
 		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 
@@ -1971,8 +1910,6 @@ static int zx_eth_probe(struct platform_device *pdev)
 		}
 		eth->ports[i] = zp;
 	}
-
-	schedule_delayed_work(&eth->brg_work, HZ);
 
 	mutex_lock(&zx_eth_pon_lock);
 	zx_eth_singleton = eth;

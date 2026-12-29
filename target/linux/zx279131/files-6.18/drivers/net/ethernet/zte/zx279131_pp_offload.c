@@ -1003,9 +1003,53 @@ static int zx_pp_set_extra_index_active(struct zx_eth *eth, bool active)
 
 static void zx_pp_sync_cla_mode_locked(struct zx_pp_offload *offload)
 {
-	/* OEM fixed-form CLA: CFG0/CFG1/CFG2/OUTSPACE/OTH_IDX/TTL are init-only
-	 * and never rewritten at runtime.  Only the local IPv4 alias is dynamic. */
-	pp_w(offload->eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
+	struct zx_eth *eth = offload->eth;
+	u32 tcp_mask = offload->orig_ttl_cfg & 0x03f0U;
+	u32 ttl_cfg;
+	u32 cfg0;
+
+	if (!tcp_mask)
+		tcp_mask = 0x0070U;
+	ttl_cfg = (offload->orig_ttl_cfg & ~0x03ffU) | tcp_mask | 0x5U;
+
+	pp_w(eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
+
+	if (!offload->enabled || offload->flows_active == 0) {
+		if (offload->hw_cla_active) {
+			zx_pp_set_extra_index_active(eth, false);
+			pp_w(eth, PP_CLA_CFG2, offload->orig_cla_cfg2);
+			offload->hw_cla_active = false;
+		}
+		pp_w(eth, PP_CLA_TTL_CFG, ttl_cfg);
+		pp_w(eth, 0x04094U, 1U);
+		pp_w(eth, PP_CLA_OUTSPACE, 3U);
+		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
+		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
+		pp_w(eth, PP_CLA_CFG0, offload->orig_cla_cfg0);
+		sw_w(eth, 0x00230, 0x800U);
+		return;
+	}
+
+	if (!offload->hw_cla_active) {
+		zx_pp_set_extra_index_active(eth, true);
+		pp_w(eth, PP_CLA_CFG2, 0x7fff479eU);
+		pp_w(eth, PP_CLA_TTL_CFG, ttl_cfg);
+		pp_w(eth, 0x04094U, 1U);
+		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
+		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
+		pp_w(eth, PP_CLA_OUTSPACE, 3U);
+		sw_w(eth, 0x00230, 0U);
+		offload->hw_cla_active = true;
+	}
+
+	cfg0 = offload->orig_cla_cfg0;
+	cfg0 &= ~(BIT(15) | BIT(7) | BIT(3) | BIT(1) | BIT(0));
+	cfg0 |= BIT(17) | BIT(16) | BIT(13) | BIT(12) | BIT(11) | (1U << 4);
+	if (offload->dn_flows_active > 0)
+		cfg0 &= ~BIT(14);
+	else
+		cfg0 |= BIT(14);
+	pp_w(eth, PP_CLA_CFG0, cfg0);
 }
 
 static struct zx_pp_flow_entry *
@@ -2879,10 +2923,6 @@ int zx279131_pp_offload_init(struct zx_eth *eth)
 		pp_w(eth, PP_SNAT_SIP(i), 0);
 	}
 
-	/* OEM complete CLA context (F7610M tm.ko tm_pp_cla_initial + claRegTable):
-	 * OEM also programs CFG2/MTU/OMCI_Q/OUTSPACE/HASH_POLY and the CLA RAM
-	 * tables; only CFG0/CFG1/OTH_IDX action bits differ from upstream.
-	 * Keep the full CLA table programming, but set OEM action values. */
 	pp_w(eth, PP_CLA_MTU_UP, 0x7fff7fffU);
 	pp_w(eth, PP_CLA_OMCI_Q, 0xe0000000U);
 	pp_w(eth, PP_CLA_HASH_POLY, 0x0000e4e4U);
@@ -2891,13 +2931,9 @@ int zx279131_pp_offload_init(struct zx_eth *eth)
 	pp_w(eth, PP_CLA_CACHE_SEL, 0U);
 	pp_w(eth, PP_CLA_FLOW_STA_CFG, 0x0000000fU);
 	pp_w(eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
-	pp_w(eth, PP_CLA_OTH_IDX, 0x0000372cU); /* OEM: other-L3 action = 0 (fwd) */
+	pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
 	pp_w(eth, 0x04094U, 1U);
 	pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
-	pp_w(eth, PP_CLA_CFG2, 0x7fff479eU);
-	pp_w(eth, PP_CLA_CFG0, 0x00003812U);
-	pp_w(eth, PP_CLA_CFG1, 0x4);
-	pp_w(eth, PP_CLA_EN, 0x1);
 
 	ret = zx_pp_program_cla_tables(eth);
 	if (ret)

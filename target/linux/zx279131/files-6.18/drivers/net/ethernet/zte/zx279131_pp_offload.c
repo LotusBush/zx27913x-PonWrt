@@ -1388,7 +1388,6 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 	bool has_eth_match = false;
 	bool has_dmac_mangle = false, has_smac_mangle = false;
 	bool is_ipv6 = false;
-	bool is_uni_fwd = false;
 	bool rx_vlan = false, cur_vlan = false;
 	u16 rx_vid = 0, cur_vid = 0;
 	u8 cur_pcp = 0;
@@ -1704,24 +1703,6 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 		gem_id = (out_port < 4) ? (0x21U + out_port) : (0x20U | out_port);
 		gem_field = gem_id;
 		tcont_idx = 0;
-	} else if ((in_port < 4 || (in_port >= 0x10U && in_port <= 0x1fU)) &&
-		   (out_port < 4 || (out_port >= 0x10U && out_port <= 0x1fU))) {
-		/* Independent extension on upstream base (no activation-baseline changes):
-		 * UNI/Wi-Fi <-> UNI/Wi-Fi lives in bank 0 (dir=UP) — verified by counters:
-		 * UNI ingress never hits bank 1 (dir=DN), while bank 0 forwards.
-		 * Upstream field semantics reused:
-		 *   bit9..13 = ingress source id (UNI 0..3 / Wi-Fi 0x10|slot),
-		 *   queue_field (3-bit) = egress UNI port 0..3 (never PON USCH),
-		 *   gem_field = 0x20|wifi_slot for IDM RX egress (as in PON DN->Wi-Fi).
-		 */
-		is_uni_fwd = true;
-		dir = ZX_PP_DIR_UP;
-		/* Reuse upstream verified egress encoding (same as PON DN branch):
-		 * bit14..29 = 0x21+out_port for UNI, 0x20|out_port for IDM Wi-Fi.
-		 * queue_field stays 0; putting out_port there looped packets back. */
-		gem_id = (out_port < 4) ? (0x21U + out_port) : (0x20U | out_port);
-		gem_field = gem_id;
-		tcont_idx = in_port;
 	} else {
 		ret = -EOPNOTSUPP;
 		goto out_put_in;
@@ -1734,8 +1715,6 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 		if (is_bridge) {
 			rule_idx = is_ipv6 ? ((4U * ext_idx) + 3U) :
 					     ((4U * ext_idx) + 2U);
-		} else if (is_uni_fwd) {
-			rule_idx = 4U * ext_idx;
 		} else {
 			rule_idx = is_ipv6 ? ZX_PP_RULE_L3_V6 : ZX_PP_RULE_L3_V4;
 		}
@@ -1798,13 +1777,8 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 	if (ret)
 		goto err_rel_nh;
 
-	if (is_uni_fwd) {
-		tcont_field = (u32)in_port & 0x1fU;
-		queue_field = 0U;
-	} else {
-		tcont_field = (dir == ZX_PP_DIR_UP) ? ((u32)tcont_idx & 0x1fU) : 0U;
-		queue_field = (dir == ZX_PP_DIR_UP) ? ((u32)cur_pcp & 0x7U) : 0U;
-	}
+	tcont_field = (dir == ZX_PP_DIR_UP) ? ((u32)tcont_idx & 0x1fU) : 0U;
+	queue_field = (dir == ZX_PP_DIR_UP) ? ((u32)cur_pcp & 0x7U) : 0U;
 	{
 		u32 dev_mtu = READ_ONCE(outdev->mtu);
 		u32 l3_mtu = (tx_pppoe && dev_mtu > 8U) ? (dev_mtu - 8U) : dev_mtu;

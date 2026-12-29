@@ -152,7 +152,7 @@ start() {
 		! grep -q ' /sys/kernel/debug ' /proc/mounts && \
 		mount -t debugfs none /sys/kernel/debug 2>/dev/null
 
-	if [ ! -d /sys/module/zx279131_pon ]; then
+	if [ ! -f "$CALIB_FLAG" ]; then
 		modprobe i2c-dev 2>/dev/null
 		[ -e "/dev/i2c-${i2c_bus}" ] || mknod "/dev/i2c-${i2c_bus}" c 89 "$i2c_bus" 2>/dev/null
 
@@ -177,6 +177,9 @@ start() {
 			fi
 		fi
 
+	fi
+
+	if [ ! -d /sys/module/zx279131_pon ]; then
 		ko="/lib/modules/$(uname -r)/zx279131-pon.ko"
 		if [ ! -f "$ko" ]; then
 			logger -t zx279131-pon "module not found: $ko"

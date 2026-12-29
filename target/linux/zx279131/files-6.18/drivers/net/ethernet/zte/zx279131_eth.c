@@ -645,10 +645,9 @@ static void zx_pp_init(struct zx_eth *eth)
 		pp_w(eth, PP_RED_P1, 0);
 		pp_w(eth, PP_RED_P0, 0x80800400U);
 	}
-	pp_w(eth, 0x0c040, 0x000003ffU);
-	pp_w(eth, 0x0c070, 0x00001fffU);
-	pp_w(eth, 0x0c074, (0x3fffU << 15) | 0x1fffU);
-	pp_w(eth, PP_RED_CMD, 0x00000008U);
+	/* OEM pp_red_init@0x372694/0x3726ac writes 0x0c004=0x8 and 0x0c060=0x7;
+	 * 0x0c040/0x0c070/0x0c074 are upstream-only and must not be written. */
+	pp_w(eth, 0x0c004, 0x00000008U);
 	pp_w(eth, 0x0c060, 0x00000007U);
 
 	/* OEM CLA fixed form: CFG0=0x3812, CFG1=0x4; no CFG2/EN/OTH_IDX/OUTSPACE */
@@ -720,7 +719,8 @@ static void zx_pp_init(struct zx_eth *eth)
 	pp_w(eth, PP_BMU_ALLOC_KICK, 0);
 
 	/* DMA */
-	pp_w(eth, PP_DMA_CFG, 0x003f6564);
+	/* OEM pp_dma_init@0x3722e4: no PP_DMA_CFG(0x18000) write; adds 0x18340
+	 * and 0x18394.  Keep DMA_INT_EN for Linux RX/TX interrupt delivery. */
 	pp_w(eth, PP_DMA_CFG04, 0x7f);
 	pp_w(eth, PP_DMA_INT_EN, 0xffffffff);
 	pp_w(eth, PP_DMA_CFG28, 1);
@@ -730,6 +730,8 @@ static void zx_pp_init(struct zx_eth *eth)
 	pp_w(eth, PP_DMA_CFG20, 0x40);
 	pp_w(eth, PP_DMA_CFG24, 0x40);
 	pp_w(eth, PP_DMA_CFG3C, 0x00200020);
+	pp_w(eth, 0x18340, 0x00111f11U);
+	pp_w(eth, 0x18394, 0x01060103U);
 	pp_w(eth, PP_DMA_TX0_PA, (u32)eth->tx0_pa);
 	pp_w(eth, PP_DMA_TX1_PA, (u32)eth->tx1_pa);
 

@@ -591,8 +591,10 @@ static void zx_pp_init(struct zx_eth *eth)
 	pp_w(eth, 0x0c060, 0x00000007U);
 
 	/* CLA (enable dn_unicast_ctrl | dn_multicast_ctrl | dn_broadcast_ctrl for CPU trap) */
-	pp_w(eth, PP_CLA_CFG0, 0x00037892U);
-	pp_w(eth, PP_CLA_CFG1, 0x2);
+	/* Vendor stock kernel 4.1.25+ verified CLA baseline (k0.bin @0x372c1c):
+	 * PP_CLA_CFG0=0x3812 (bit14=0), PP_CLA_CFG1=0x4, written once at init. */
+	pp_w(eth, PP_CLA_CFG0, 0x00003812U);
+	pp_w(eth, PP_CLA_CFG1, 0x4U);
 	pp_w(eth, PP_CLA_CFG2, 0x7fff479eU);
 	pp_w(eth, PP_CLA_EN, 0x1);
 	pp_w(eth, 0x04134, 0xe0000000U); /* Downstream OMCI -> CPU queue 7 (Ring 15) */

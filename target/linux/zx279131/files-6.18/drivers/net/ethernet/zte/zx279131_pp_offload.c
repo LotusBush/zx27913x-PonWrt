@@ -1069,10 +1069,10 @@ static void zx_pp_sync_cla_mode_locked(struct zx_pp_offload *offload)
 	cfg0 = offload->orig_cla_cfg0;
 	cfg0 &= ~(BIT(15) | BIT(7) | BIT(3) | BIT(1) | BIT(0));
 	cfg0 |= BIT(17) | BIT(16) | BIT(13) | BIT(12) | BIT(11) | (1U << 4);
-	if (offload->dn_flows_active > 0)
-		cfg0 &= ~BIT(14);
-	else
-		cfg0 |= BIT(14);
+	/* Vendor stock kernel 4.1.25+ keeps PP_CLA_CFG0 bit14=0 statically;
+	 * upstream toggled it on flow activation (0x7810), which mismatches
+	 * the vendor CLA bank/mode selection for UNI/Wi-Fi flows. */
+	cfg0 &= ~BIT(14);
 	pp_w(eth, PP_CLA_CFG0, cfg0);
 }
 

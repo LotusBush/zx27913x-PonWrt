@@ -922,6 +922,30 @@ static int zx_pp_program_cla_tables(struct zx_eth *eth)
 		ret = zx_pp_cla_write(eth, 1, base + 7U, row, 18);
 		if (ret)
 			return ret;
+
+		/* Upstream leaves base+0..3 zero for these groups; populate per-ingress
+		 * L3 selectors so UNI/Wi-Fi L3 flows can be looked up in their own
+		 * activation window (ram0[k] row[0..3] = base..base+7). */
+		if (k <= 4 || k == 8 || k == 9) {
+			memcpy(row, v4_l3, sizeof(row));
+			row[17] = 0x00000000U;
+			ret = zx_pp_cla_write(eth, 1, base + 0U, row, 18);
+			if (ret)
+				return ret;
+			row[17] = 0x00000800U;
+			ret = zx_pp_cla_write(eth, 1, base + 1U, row, 18);
+			if (ret)
+				return ret;
+			memcpy(row, v6_l3, sizeof(row));
+			row[17] = 0x00000400U;
+			ret = zx_pp_cla_write(eth, 1, base + 2U, row, 18);
+			if (ret)
+				return ret;
+			row[17] = 0x00000c00U;
+			ret = zx_pp_cla_write(eth, 1, base + 3U, row, 18);
+			if (ret)
+				return ret;
+		}
 	}
 
 	memcpy(row, v4_l3, sizeof(row));
@@ -1736,14 +1760,18 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 		goto out_put_in;
 	}
 
-	if (!is_bridge) {
-		rule_idx = is_ipv6 ? ZX_PP_RULE_L3_V6 : ZX_PP_RULE_L3_V4;
-	} else {
+	{
 		u8 ext_idx = (in_port < 4) ? (in_port + 1U) :
 			     (in_port >= 0x18U) ? 9U : 8U;
 
-		rule_idx = is_ipv6 ? ((4U * ext_idx) + 3U) :
-				     ((4U * ext_idx) + 2U);
+		if (is_bridge) {
+			rule_idx = is_ipv6 ? ((4U * ext_idx) + 3U) :
+					     ((4U * ext_idx) + 2U);
+		} else if (is_uni_fwd) {
+			rule_idx = 4U * ext_idx;
+		} else {
+			rule_idx = is_ipv6 ? ZX_PP_RULE_L3_V6 : ZX_PP_RULE_L3_V4;
+		}
 	}
 
 	delta_bytes = (tx_pppoe ? 8 : 0) - (rx_pppoe ? 8 : 0) +

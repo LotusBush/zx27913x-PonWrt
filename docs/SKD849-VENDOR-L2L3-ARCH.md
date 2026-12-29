@@ -206,3 +206,10 @@ SPA 已核实三方一致（F7610M `switch_spa_init`@`0xbbf8`、SKD849 `switch_s
 | `PP_CLA_CFG2/EN/OTH_IDX/OUTSPACE/OMCI_Q/MTU_UP` | 上游写 | OEM 全内核 0 次 | 全 `k0.bin` 扫描 |
 
 **结论**：上游按同一硬件结构（`PP_RED_CMD=(ram_id<<22)|q` + 3-word `P0..P3`）重写了 RED 描述符表，但**表项内容、DMA 配置、CLA 模式与原厂固定形式整组不同**。RED 表决定入口帧的归属/队列/是否陷进 PP，因此只换 BRG 核心或隔离掩码不可能把 UNI↔UNI 帧留在硬件；任何有效修复必须是「PP RED/DMA/CLA 固定形式 + BRG 核心/FDB/VLAN + IDM/Wi-Fi 交接」作为完整闭合子系统的整体替换，保持 `af0d1cd` 为可回滚基线，逐层实机认证。
+
+## 十二、另起炉灶：OEM PP RED/DMA/CLA + BRG 整组替换（commit `8ea152f`/`fe5cc88`，待实机认证）
+不再对上游骨架做局部 OEM 差量替换，而是保留 Linux netdev/ring/NAPI 框架，把硬件初始化整组切到 OEM 固定形式：
+- `zx_pp_init`：按 `pp_red_init`@`0x372618` 用 `ram_id=0` 0x108 项 + `ram_id=6` 9 项、全 `{0x80800400,0,0,0}` 替换上游 4 类 RED 表；`PP_RED_CMD=0x8`、`0x0c060=7`；`PP_DMA_CFG3C=0x200020`；`PP_CLA_CFG0=0x3812`、`CFG1=0x4`，去掉上游独有 CFG2/EN/OTH_IDX/OUTSPACE/OMCI_Q/MTU_UP。
+- `zx279131_pp_offload.c`：probe 不再写上游独有 CLA 控制寄存器、不再调用 `zx_pp_program_cla_tables`；`zx_pp_sync_cla_mode_locked` 只保留 `PP_CLA_LOCAL_IPV4`，不动态改写 CLA 控制寄存器。
+- `zx_switch_init`：OEM BRG 核心 7 项（`0x1c340=0x155557ff`、`0x1c344=0x18`、`0x1c380=0x319`、`0x1c1c0=0x3ff`、`0x1c2c0=0xffffffff`、`0x1c304=0x18`、`0x1c050=0xfffffffa`）+ `zx_switch_brg_sync_work` 动态 egress mask。
+- 编译通过；镜像 sha `889dd2ba59e8b6bb41ad36dd6ad77d87b4003f3b613884d0cb0577c9cbfa23bb`，目录 `.../2026-12-29-17-14-06-oem-full-candidate/`，调试机 `D:\tftp32\ponwrt-skd849-oem-full-candidate.bin`；**未实机认证、不称成功**，基线 `ceec5ec1` 未覆盖。

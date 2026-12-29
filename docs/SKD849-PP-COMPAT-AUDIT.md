@@ -69,10 +69,40 @@
 - 分区清单：`mtd7-kernel1.bin` / `mtd8-kernel2.bin`（各 35 MiB，A/B 内核槽）、`mtd9-osgi1.bin`/`mtd10-osgi2.bin`（各 57 MiB，UBI）、`mtd11-plugin_data.bin`（65 MiB，UBI）、`mtd12-rootfs.bin`（35 MiB）、`mtd3-parameter_tags.bin`（全 0xFF）等。
 - `f7610m-full-raw.bin`（272 MiB）几何：`UBI#` 间隔 `0x21000 = 64×2112` → 2K data + 64B OOB 交错；三种 OOB 剥离后 gzip/xz/squashfs 均无法提取有效内核。
 
-### 阻塞（三方数值比对未闭环）
-`mtd7-kernel1.bin` / `mtd8-kernel2.bin` 头为 `999999994444444455555555aaaaaaaa 00010000 <高熵数据>`：
-- 全 2 MiB 块熵 **7.94–7.98**（尾部 0xFF 填充），无 `Linux version`、无 `__ksymtab`、无 uImage magic；
-- 仅 2 处 gzip 候选，deflate 均报 `invalid stored block lengths` / `invalid distance code`；
-- U-Boot 含 `RSA Verify OK` 等安全启动路径，说明中兴官方内核槽为**加密/签名封装**，离线备份无明文 Image。
+### 阻塞已解除（2026-12-29 运行态 telnet 取证闭环）
+调试机直连 F7610M telnet `192.168.1.1`（`root`/`Zte521`），设备 `/kmodule/` 下为**明文可加载 .ko**（内核 `4.1.25`，gcc 5.3.1 Buildroot 2017.05-svn1480，与 SKD849 stock 同代）。已传出并反编译：
+- `/kmodule/plat-zxylzb_9131.ko`（236104 B，sha256 `71cfad6553abebc52877c0c7aaa85b8a6463a6553f4936aacf1f3211a6f854ca`）→ `pp_cla_init`@`0x87c8`
+- `/kmodule/switch.ko`（258288 B，sha256 `13a5ce70fd025cf6e923d8d65860f637f34808f601235d11c67b89e122a3e935`）
+- `/kmodule/tm.ko`（2187440 B，sha256 `61ed21cbd2d84a5c73c8e87ab5db7d06d4ae3a304b17f9f10305fc8022ae0c01`）→ `tm_pp_cla_initial`@`0x66ad0`、`cla_set_config`@`0x1ac0`
+- 符号基址闭环：`/proc/kallsyms` `pp_cla_init = ffffffbffc0347c8` − `/proc/modules` `plat_zxylzb_9131 @ ffffffbffc02c000` = `0x87c8`，与 `.ko` 符号表完全一致。
 
-**因此无法从 F7610M 分区备份反编译 PP 寄存器与上游 F7610U 源码做三方数值比对**；当前只有「上游 F7610U 源码 vs SKD849 明文原厂」两方逐寄存器对照（9+ 处差异）+ F7610M 型号族旁证。若要闭环，需 F7610M 设备端验签解密后的明文 kernel（U-Boot 阶段 RAM dump 或运行态内核镜像导出），不靠猜测补第三方的寄存器值。
+**F7610M 官方运行态 `pp_cla_init` 逐指令**：
+```
+87c8: x1 = 0xffffffd01a01c004  (PP base 0x18000000 + 0x4048)
+87cc: w0 = 0x3812 ; str w0, [x1]          -> PP_CLA_CFG0(0x18004048) = 0x3812
+87dc: w0 = 0x4 ; x1 += 4 ; str w0, [x1]   -> PP_CLA_CFG1(0x1800404c) = 0x4
+```
+
+### 六、三方逐寄存器对照（上游 F7610U vs SKD849 stock vs F7610M 中兴官方）
+
+| 寄存器 | 上游 `immortalwrt-wen` | SKD849 stock | F7610M 官方运行态 | 判定 |
+|---|---|---|---|---|
+| `PP_CLA_CFG0` `0x18004048` | `0x00037892` | **`0x3812`** | **`0x3812`** | 两家 OEM 一致，上游冲突 |
+| `PP_CLA_CFG1` `0x1800404c` | `0x2` | **`0x4`** | **`0x4`** | 两家 OEM 一致，上游冲突 |
+| `SW_BRG_EN` `0x1a01c004` | `0x002003ff` | `0x002003ff` | `0x002003ff` | 三方一致 |
+| `SW_BRG_CFG340` `0x1a01c340` | `0x3d5ff7ff` | `0x155557ff` | `0x155557ff` | 两家 OEM 一致 |
+| `SW_BRG_CFG344` `0x1a01c344` | `0x1e` | `0x18` | `0x18` | 两家 OEM 一致 |
+| `SW_BRG_CFG380` `0x1a01c380` | `0x31f` | `0x319` | `0x319` | 两家 OEM 一致 |
+| `SW_BRG_CFG63C` `0x1a01c63c` | `0xaaaaaaaa` | `0xaaaaaaaa` | `0xaaaaaaaa` | 三方一致 |
+| `SW_BRG_CFG1C0` `0x1a01c1c0` | `0xff` | `0x3ff` | `0x3ff` | 两家 OEM 一致 |
+| `SW_BRG_CFG1C4` `0x1a01c1c4` | `0x00055555` | `0x00055555` | `0x00055555` | 三方一致 |
+| `SW_BRG_CFG2C0` `0x1a01c2c0` | `0xfffffcfe` | `0xffffffff` | `0xffffffff` | 两家 OEM 一致 |
+| `SW_BRG_CFG300` `0x1a01c300` | `0x00ffffff` | `0xffffff` | `0xffffff` | 三方一致 |
+| `SW_BRG_CFG304` `0x1a01c304` | `0xffffffff` | `0x18` | `0x18` | 两家 OEM 一致 |
+| `0x1a01c050` | `0xffffffff` | `0xfffffffa` | `0xfffffffa` | 两家 OEM 一致 |
+| `0x1a01c014` / `0x1c` / `0x8` | `0x1000000` / `0x78001` / `0x260000` | 同左 | 同左 | 三方一致 |
+| 端口隔离 | `SW_BRG_ISOLATE(0..9)=0x31e/0x001` | `0x1c3dc=0x100`, `0x1c3e0=0x80` | `0x1c3e0 &= ~0x200`, `0x1c3e4 &= ~0x100` | 均为各厂软件策略，寄存器编码不同 |
+
+F7610M `tm.ko` 的 `tm_pp_cla_initial` 走 ONU 寄存器表 `tmOnuRegWrite` + `cla_set_config` 位域打包配置，与 SKD849 stock 的出厂配置语义同源；而上游在 `zx_pp_sync_cla_mode_locked` 动态改写 `CFG0/CFG2/OTH_IDX/OUTSPACE` 并写 18-word `0x4334/0x433c` 表——**上游流程的同位寄存器语义与两家 OEM 不一致，不可单向拼接**。
+
+**结论升级**：F7610M 中兴官方与 SKD849 创维原厂两套独立 OEM 固件在 CLA/BRG 核心寄存器上逐值收敛（14 项），而上游 F7610U 源码在相同地址上系统性不同。这从第三方独立证据上确认了「上游 PP 与本项目 OEM 硬件契约不兼容」不是 SKD849 个例，而是上游来源差异。修复必须完整对齐 OEM 的 PP/BRG/IDM 初始化与流表契约，逐层论证后在 `af0d1cd` 基线上单变量实机认证；不得再单独替换 `PP_CLA_CFG0`。

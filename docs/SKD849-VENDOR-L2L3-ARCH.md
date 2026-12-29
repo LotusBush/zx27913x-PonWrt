@@ -123,5 +123,33 @@ str (w21 << 16), [x0]     ; IDM_TX_DOORBELL = (提交包数 << 16) | 低16位回
 | `0x1c3e0` (port8) | `0x001` | `0x080` | 差异 |
 | `SW_BRG_ISOLATE` port0..6,9 | `0x31e` / `0x001` 全端口隔离 | **不写**（仅 port7/8 互隔） | 策略差异；原厂复位默认未证实 |
 
-**结论**：上游 Switch BRG 基线有 9 处与原厂不同（含 `0x1c304`/`0x1c340`/`0x1c1c0` 等显著差异），与 PP CFG0 的冲突结论一致：上游来自 F7610U/F7610M0，不是 SKD849 原厂移植。
+**结论**：上游 Switch BRG 基线有 9 处与原厂不同（含 `0x1c304`/`0x1c340`/`0x1c1c0` 等显著差异）。上游来自 F7610U/F7610M0 的重新实现路径，OEM 固定形式来自 SKD849/F7610M 同代 SDK；两条路径各自自洽，字面值不同不是硬件冲突，但不得跨路径搬单个寄存器。
 **不得把原厂单个寄存器值搬入上游基线**；且原厂未写 `0x1c3c0..0x1c3d8` 时硬件复位默认值尚无证据，不能假定为 0 或全允许（我此前"原厂 port0..6 不隔离"的说法缺少复位值证据，予以撤回）。
+
+
+## 九、实机反证与 OEM 硬件表项证据（2026-12-29）
+
+### 9.1 上游路径 L2 硬件卸载现状（只读计数器）
+实机 `/sys/kernel/debug/zx279131-pp/offload`：
+```
+enabled:1 hw_cla_active:0 dn_flows:0 pp_cla_cfg0=0x00007812
+cla_up_cnt: fwd=0 trap=193  cla_dn_cnt: fwd=0 trap=0
+pp_fwd_cnt: red_fwd=0 red_drop=340 dopc_in=0 qmg_dn_hw=0 usch_out=0 uopc_tx=0
+flows_active:0 added:0 failed:0 hw_bytes_total:0
+idm_ready:1 up_wifi_flows:0 idm_rx/idm_tx: pkts=0  wifi_slots: (空)
+sw_sqmg_cnt: succ=488896 smac0_tx=10747 smac0_rx=3584
+```
+PP CLA 与 IDM 完全空闲，桥接帧全部经 `SMAC0` CPU 口转发（cpu0 满负荷，桥接测速下 780 / 上 580）。只改 `SW_BRG_ISOLATE` 的候选（commit `6708289`）实测无改善，已由 `b2127e9` 回退。根因是上游 BRG 核心块 + 无 BRG FDB/VLAN 硬件表编程共同决定帧进 port0/PP，单独改掩码无效。
+
+### 9.2 F7610M 官方 `brg_ram_set` / `switch_add_mac` 的 FDB 硬件表编码
+`/kmodule/plat-zxylzb_9131.ko`（与 SKD849 stock `k0.bin`@`0x376f94`/`0x377368` 同源）：
+- `brg_ram_set`@`0xbd78`：轮询 `0x1a01c018` bit0（50 次）→ `0x1a01c014 = (ram_id<<22)|addr` → `data[2]/[1]/[0]` 写 `0x1a01c024/0x1c020/0x1c01c`。
+- `switch_add_mac`@`0xc1d8`：4-way 哈希桶 `ram_id = 0..3`（`crc_16(mac,6)&0x3ff & (depth-1)`，depth 来自 `0x1a01c184` 索引表），遍历最多 4 路比对 MAC+VID；表项 3-word：
+  - `w[0]` byte0 = `(1 << port)`（egress 端口位图，port 0..9），byte1..3 = MAC[5:3]；
+  - `w[1]` byte4..6 = MAC[2:0]，byte7 = `VID[7:0]`；
+  - `w[2]` byte8 = `0xf0 | (VID[11:8]&0xf)`，byte9 为使能/标志位（由 `brg_ram_get` 读回后 `&~1` 保留其余位）。
+- `switch_add_port_to_vlan`@`0xc800`：`ram_id=8`（VLAN 成员表），addr=VID，w[0] bit0=enable，每端口 2-bit tag_mode 自 bit `2p+1`。
+
+### 9.3 路线选择（不混搭）
+- **上游路径**：PP CLA 18-word 流表 + USCH + IDM；BRG 核心配置导向 port0/PP；无 BRG FDB/VLAN 编程；UNI↔UNI 流为 `-EOPNOTSUPP`。此路径已证实能跑基础 L2/LuCI，但不能满足 UNI↔UNI 与桥接硬件 L2/L3 贯通。
+- **OEM 固定形式**：BRG 核心 17 项寄存器 + `brg_ram_set` FDB/VLAN 表 + IDM port8/9 Wi-Fi 交接 + `switch.ko` HFF。以实现 OpenWrt 下 L2/L3 全硬件贯通为目标，应按该路径整体逐层移植并在 `af0d1cd` 基线上单变量实机认证，不把 OEM 单个寄存器或表项字面值拼入上游上下文。

@@ -1035,7 +1035,11 @@ static void zx_pp_sync_cla_mode_locked(struct zx_pp_offload *offload)
 		pp_w(eth, PP_CLA_CFG2, 0x7fff479eU);
 		pp_w(eth, PP_CLA_TTL_CFG, ttl_cfg);
 		pp_w(eth, 0x04094U, 1U);
-		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
+		/* OEM ZX279131 runtime: 0x372c ([1:0]=0, oth_l3_pkt_act=fwd).
+		 * Keeping 0x372d (trap) while CLA flows are active sends eligible
+		 * L3 packets to CPU even after CFG0 bit14 is cleared.
+		 */
+		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372cU);
 		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
 		pp_w(eth, PP_CLA_OUTSPACE, 3U);
 		sw_w(eth, 0x00230, 0U);

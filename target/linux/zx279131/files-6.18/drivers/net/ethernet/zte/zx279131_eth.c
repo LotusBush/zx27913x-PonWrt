@@ -627,7 +627,7 @@ static void zx_pp_init(struct zx_eth *eth)
 	 * pp_cla_init@0x372c1c; F7610M official pp_cla_init@0x87c8 agrees).
 	 * RED helper 0x3723d8(q, &{p0,p1,p2,p3}, ram_id) writes (ram_id<<22)|q
 	 * to 0x0c014 and P0 last to commit.  OEM programs ram_id=0 (0x108 queues)
-	 * and ram_id=6 (9 ports), all {0x80800400,0,0,0}; no ram_id=1/2 loops.
+	 * and ram_id=6 (9 ports), all {0x00800400,0,0,0}; no ram_id=1/2 loops.
 	 * Do not mix with upstream's CLA trap-mode context. */
 	for (q = 0; q < 0x108; q++) {
 		readl_poll_timeout(eth->pp + PP_RED_BUSY, stat, stat & 1, 1, 5000);
@@ -635,7 +635,7 @@ static void zx_pp_init(struct zx_eth *eth)
 		pp_w(eth, PP_RED_P3, 0);
 		pp_w(eth, PP_RED_P2, 0);
 		pp_w(eth, PP_RED_P1, 0);
-		pp_w(eth, PP_RED_P0, 0x80800400U);
+		pp_w(eth, PP_RED_P0, 0x00800400U);
 	}
 	for (q = 0; q < 9; q++) {
 		readl_poll_timeout(eth->pp + PP_RED_BUSY, stat, stat & 1, 1, 5000);
@@ -643,7 +643,7 @@ static void zx_pp_init(struct zx_eth *eth)
 		pp_w(eth, PP_RED_P3, 0);
 		pp_w(eth, PP_RED_P2, 0);
 		pp_w(eth, PP_RED_P1, 0);
-		pp_w(eth, PP_RED_P0, 0x80800400U);
+		pp_w(eth, PP_RED_P0, 0x00800400U);
 	}
 	/* OEM pp_red_init@0x372694/0x3726ac writes 0x0c004=0x8 and 0x0c060=0x7;
 	 * 0x0c040/0x0c070/0x0c074 are upstream-only and must not be written. */

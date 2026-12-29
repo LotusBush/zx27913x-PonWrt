@@ -922,30 +922,6 @@ static int zx_pp_program_cla_tables(struct zx_eth *eth)
 		ret = zx_pp_cla_write(eth, 1, base + 7U, row, 18);
 		if (ret)
 			return ret;
-
-		/* Upstream leaves base+0..3 zero for these groups; populate per-ingress
-		 * L3 selectors so UNI/Wi-Fi L3 flows can be looked up in their own
-		 * activation window (ram0[k] row[0..3] = base..base+7). */
-		if (k <= 4 || k == 8 || k == 9) {
-			memcpy(row, v4_l3, sizeof(row));
-			row[17] = 0x00000000U;
-			ret = zx_pp_cla_write(eth, 1, base + 0U, row, 18);
-			if (ret)
-				return ret;
-			row[17] = 0x00000800U;
-			ret = zx_pp_cla_write(eth, 1, base + 1U, row, 18);
-			if (ret)
-				return ret;
-			memcpy(row, v6_l3, sizeof(row));
-			row[17] = 0x00000400U;
-			ret = zx_pp_cla_write(eth, 1, base + 2U, row, 18);
-			if (ret)
-				return ret;
-			row[17] = 0x00000c00U;
-			ret = zx_pp_cla_write(eth, 1, base + 3U, row, 18);
-			if (ret)
-				return ret;
-		}
 	}
 
 	memcpy(row, v4_l3, sizeof(row));
@@ -1025,19 +1001,55 @@ static int zx_pp_set_extra_index_active(struct zx_eth *eth, bool active)
 	return 0;
 }
 
-/* Vendor stock kernel 4.1.25+ (k0.bin @0x372c1c) writes ONLY
- * PP_CLA_CFG0=0x3812 and PP_CLA_CFG1=0x4 once at init. A whole-image scan
- * finds zero writes to CFG2(0x4050), TTL_CFG(0x4088), OTH_IDX(0x408c),
- * 0x4094, 0x4098, OUTSPACE(0x4174), RW_CMD(0x4334), RW_DATA(0x433c).
- * Upstream activates a different CLA mode on flow insertion by setting
- * bit16/bit17 in CFG0 and programming OTH_IDX=0x372d (low bits = trap),
- * OUTSPACE=3, CFG2=0x7fff479e, 0x4094=1, sw_w(0x230)=0 and 16 extra
- * indirect ram0 entries. Under the vendor CFG0=0x3812 baseline those
- * extra registers corrupt the hardware lookup path and loop packets back
- * to the ingress UNI. Keep the vendor baseline static across flow changes. */
 static void zx_pp_sync_cla_mode_locked(struct zx_pp_offload *offload)
 {
-	pp_w(offload->eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
+	struct zx_eth *eth = offload->eth;
+	u32 tcp_mask = offload->orig_ttl_cfg & 0x03f0U;
+	u32 ttl_cfg;
+	u32 cfg0;
+
+	if (!tcp_mask)
+		tcp_mask = 0x0070U;
+	ttl_cfg = (offload->orig_ttl_cfg & ~0x03ffU) | tcp_mask | 0x5U;
+
+	pp_w(eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
+
+	if (!offload->enabled || offload->flows_active == 0) {
+		if (offload->hw_cla_active) {
+			zx_pp_set_extra_index_active(eth, false);
+			pp_w(eth, PP_CLA_CFG2, offload->orig_cla_cfg2);
+			offload->hw_cla_active = false;
+		}
+		pp_w(eth, PP_CLA_TTL_CFG, ttl_cfg);
+		pp_w(eth, 0x04094U, 1U);
+		pp_w(eth, PP_CLA_OUTSPACE, 3U);
+		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
+		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
+		pp_w(eth, PP_CLA_CFG0, offload->orig_cla_cfg0);
+		sw_w(eth, 0x00230, 0x800U);
+		return;
+	}
+
+	if (!offload->hw_cla_active) {
+		zx_pp_set_extra_index_active(eth, true);
+		pp_w(eth, PP_CLA_CFG2, 0x7fff479eU);
+		pp_w(eth, PP_CLA_TTL_CFG, ttl_cfg);
+		pp_w(eth, 0x04094U, 1U);
+		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
+		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
+		pp_w(eth, PP_CLA_OUTSPACE, 3U);
+		sw_w(eth, 0x00230, 0U);
+		offload->hw_cla_active = true;
+	}
+
+	cfg0 = offload->orig_cla_cfg0;
+	cfg0 &= ~(BIT(15) | BIT(7) | BIT(3) | BIT(1) | BIT(0));
+	cfg0 |= BIT(17) | BIT(16) | BIT(13) | BIT(12) | BIT(11) | (1U << 4);
+	if (offload->dn_flows_active > 0)
+		cfg0 &= ~BIT(14);
+	else
+		cfg0 |= BIT(14);
+	pp_w(eth, PP_CLA_CFG0, cfg0);
 }
 
 static struct zx_pp_flow_entry *
@@ -1704,20 +1716,21 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 		gem_field = gem_id;
 		tcont_idx = 0;
 	} else {
+		/* UNI<->UNI / Wi-Fi offload needs the ZWRT single-bank CLA layout;
+		 * PonWrt's dual-bank dir=UP/DN encoding stalls USCH/IDM. Keep on
+		 * kernel software offload until the table layout is ported properly. */
 		ret = -EOPNOTSUPP;
 		goto out_put_in;
 	}
 
-	{
+	if (!is_bridge) {
+		rule_idx = is_ipv6 ? ZX_PP_RULE_L3_V6 : ZX_PP_RULE_L3_V4;
+	} else {
 		u8 ext_idx = (in_port < 4) ? (in_port + 1U) :
 			     (in_port >= 0x18U) ? 9U : 8U;
 
-		if (is_bridge) {
-			rule_idx = is_ipv6 ? ((4U * ext_idx) + 3U) :
-					     ((4U * ext_idx) + 2U);
-		} else {
-			rule_idx = is_ipv6 ? ZX_PP_RULE_L3_V6 : ZX_PP_RULE_L3_V4;
-		}
+		rule_idx = is_ipv6 ? ((4U * ext_idx) + 3U) :
+				     ((4U * ext_idx) + 2U);
 	}
 
 	delta_bytes = (tx_pppoe ? 8 : 0) - (rx_pppoe ? 8 : 0) +

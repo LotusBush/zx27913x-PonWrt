@@ -73,3 +73,28 @@ str  data[0] -> base + 0x1c01c  ; 写 data[0] 触发硬件间接写
 - IDM 硬件 doorbell / TX-RX ring MMIO 寄存器的确切偏移（在 `idm_net_*` 等未展开函数中）。
 - `brg_ram_set` 的 `ram_id` 全表（除已证实的 FDB 0..3、VLAN 8）及对应地址空间。
 - 原厂 fast 表从软件哈希节点刷到硬件的导出接口与硬件格式。
+
+## 七、续挖闭环：IDM MMIO 寄存器 + BRG RAM 调用图
+
+### 7.1 IDM 硬件寄存器（IDM MMIO base = `[0x525000+3904]` / `[0x526000+3904]`）
+`tidm_net_tx`@`0x375da0` +0x3c0 完整反汇编：
+```
+dsb st
+x0 = [0x525000+3904] + 0x8040
+str (w21 << 16), [x0]     ; IDM_TX_DOORBELL = (提交包数 << 16) | 低16位回收数
+```
+与上游 `zx279131_idm_xmit` 的 `1U << 16` 写法一致（已证实交接非 bug）。
+`Tidm_net_int`@`0x3756b8`：读 `[0x526000+3904] + 0x8020`（IDM IRQ status）并按 mask `[ctx+2528]` 清除，存 `[ctx+0x800+12]`。
+`tidm_net_poll`@`0x3757f8` 使用 `+0x804c`（RX ready）与 `+0x8048`；`tidm_net_tx` 另使用 `+0x8044`。
+汇总：`0x8020` IRQ status、`0x8040` TX doorbell、`0x8044`/`0x8048` 队列状态、`0x804c` RX ready。
+
+### 7.2 `brg_ram_set` / `brg_ram_get` 全调用图（file offset）
+- `brg_ram_set`@`0x376f94` 三个调用点：`0x377274`（`switch_del_mac` 内）、`0x3774ec`（`switch_add_mac` 内）、`0x377c30`（`switch_add_port_to_vlan` 内）。
+- `brg_ram_get`@`0x376eec` 八个调用点：`0x3771dc`/`0x3773e0`（del/add mac）、`0x377618`/`0x377728`（`switch_dump_mac`/`switch_dump_hash_mac`）、`0x377814`（`switch_learned_mac`）、`0x377bf4`/`0x377c7c`（`switch_add/del_port_to_vlan`）、`0x377f04`（`dump_all_vlan_info`）。
+- 已解码的 `ram_id`：FDB = `0..3`（4-way 哈希桶），VLAN 成员 = `8`（addr = VID）。
+- `sqmg_set_cfg_ram`@`0x378334`（`switch_sqmg_init`+0x20）、`sadm_ram_set`@`0x37851c`（`sadm_port_limit`+0x4c/+0x70）走同类 OPC 表写机制。
+
+### 7.3 fast 表硬件刷写（结论：k0.bin 内无此实现）
+- `fast_add_l2entry`/`fast_add_l3v4entry` 维护软件 0x48B 节点哈希链表；`fast_invalid_cache`/`fast_flush_cache` 为纯 `ret` 空桩。
+- 全 `k0.bin` 无其它 fast→硬件刷表函数；扫描原厂备份各分区（`mtd3-kernel0`/`mtd4-middleware`/`mtd7-others`/`mtd10-osgi`/`mtd11-plugin_data`）也未发现 `fastpath.ko` 一类模块。
+- 因此**不得假定存在原厂 fast 硬件表编程接口**；原厂 L2 硬件转发由 Switch BRG FDB/VLAN 表（`brg_ram_set`）+ IDM/Wi-Fi 交接承担，fast proc 是软件快转控制面。

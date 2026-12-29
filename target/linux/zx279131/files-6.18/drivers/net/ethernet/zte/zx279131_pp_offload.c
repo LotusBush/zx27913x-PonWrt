@@ -1400,7 +1400,6 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 	bool has_eth_match = false;
 	bool has_dmac_mangle = false, has_smac_mangle = false;
 	bool is_ipv6 = false;
-	bool is_uni_fwd = false;
 	bool rx_vlan = false, cur_vlan = false;
 	u16 rx_vid = 0, cur_vid = 0;
 	u8 cur_pcp = 0;
@@ -1716,28 +1715,10 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 		gem_id = (out_port < 4) ? (0x21U + out_port) : (0x20U | out_port);
 		gem_field = gem_id;
 		tcont_idx = 0;
-	} else if (in_port < 4 && (out_port >= 0x10U && out_port <= 0x1fU)) {
-		/* Wired UNI -> Wi-Fi via PP CLA -> IDM RX ring. */
-		is_uni_fwd = true;
-		dir = ZX_PP_DIR_DN;
-		gem_id = 0x20U | out_port;
-		gem_field = gem_id;
-		tcont_idx = in_port;
-	} else if ((in_port >= 0x10U && in_port <= 0x1fU) && out_port < 4) {
-		/* Wi-Fi -> wired UNI via IDM TX -> PP CLA. */
-		is_uni_fwd = true;
-		dir = ZX_PP_DIR_UP;
-		gem_id = 0;
-		gem_field = 0;
-		tcont_idx = in_port;
-	} else if (in_port < 4 && out_port < 4) {
-		/* Wired UNI -> wired UNI via PP CLA (ZWRT verified field layout). */
-		is_uni_fwd = true;
-		dir = ZX_PP_DIR_DN;
-		gem_id = 0;
-		gem_field = 0;
-		tcont_idx = in_port;
 	} else {
+		/* UNI<->UNI / Wi-Fi offload needs the ZWRT single-bank CLA layout;
+		 * PonWrt's dual-bank dir=UP/DN encoding stalls USCH/IDM. Keep on
+		 * kernel software offload until the table layout is ported properly. */
 		ret = -EOPNOTSUPP;
 		goto out_put_in;
 	}
@@ -1809,13 +1790,8 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 	if (ret)
 		goto err_rel_nh;
 
-	if (is_uni_fwd) {
-		tcont_field = (u32)in_port & 0x1fU;
-		queue_field = (out_port < 4) ? ((u32)out_port & 0x7U) : 0U;
-	} else {
-		tcont_field = (dir == ZX_PP_DIR_UP) ? ((u32)tcont_idx & 0x1fU) : 0U;
-		queue_field = (dir == ZX_PP_DIR_UP) ? ((u32)cur_pcp & 0x7U) : 0U;
-	}
+	tcont_field = (dir == ZX_PP_DIR_UP) ? ((u32)tcont_idx & 0x1fU) : 0U;
+	queue_field = (dir == ZX_PP_DIR_UP) ? ((u32)cur_pcp & 0x7U) : 0U;
 	{
 		u32 dev_mtu = READ_ONCE(outdev->mtu);
 		u32 l3_mtu = (tx_pppoe && dev_mtu > 8U) ? (dev_mtu - 8U) : dev_mtu;

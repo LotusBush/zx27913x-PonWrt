@@ -1752,7 +1752,10 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 		 */
 		is_uni_fwd = true;
 		dir = ZX_PP_DIR_UP;
-		gem_id = (out_port >= 0x10U) ? (0x20U | out_port) : 0U;
+		/* Reuse upstream verified egress encoding (same as PON DN branch):
+		 * bit14..29 = 0x21+out_port for UNI, 0x20|out_port for IDM Wi-Fi.
+		 * queue_field stays 0; putting out_port there looped packets back. */
+		gem_id = (out_port < 4) ? (0x21U + out_port) : (0x20U | out_port);
 		gem_field = gem_id;
 		tcont_idx = in_port;
 	} else {
@@ -1833,7 +1836,7 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 
 	if (is_uni_fwd) {
 		tcont_field = (u32)in_port & 0x1fU;
-		queue_field = (out_port < 4) ? ((u32)out_port & 0x7U) : 0U;
+		queue_field = 0U;
 	} else {
 		tcont_field = (dir == ZX_PP_DIR_UP) ? ((u32)tcont_idx & 0x1fU) : 0U;
 		queue_field = (dir == ZX_PP_DIR_UP) ? ((u32)cur_pcp & 0x7U) : 0U;

@@ -2250,6 +2250,7 @@ module_platform_driver(zx_eth_driver);
 
 /* ---- ZWRT-compatible PON hook API (for zx279131-pon driver) ---- */
 static zx279131_pon_rx_fn zx_zwrt_pon_rx_fn;
+static zx279131_pon_lookup_bearer_fn zx_zwrt_pon_lookup_bearer_fn;
 static void *zx_zwrt_pon_rx_ctx;
 
 static void zx_zwrt_pon_ops_rx_omci(void *priv, const u8 *data,
@@ -2291,7 +2292,14 @@ static bool zx_zwrt_pon_ops_lookup_offload_bearer(void *priv, u16 vid,
 						   u8 pbit, u8 *tcont_idx,
 						   u16 *gem_id)
 {
-	return false;
+	zx279131_pon_lookup_bearer_fn fn = READ_ONCE(zx_zwrt_pon_lookup_bearer_fn);
+
+	(void)priv;
+	(void)vid;
+	(void)pbit;
+	if (!fn)
+		return false;
+	return fn(tcont_idx, gem_id);
 }
 
 static const struct zx279131_pon_pp_ops zx_zwrt_pon_ops = {
@@ -2323,6 +2331,13 @@ int zx279131_eth_register_pon_rx(zx279131_pon_rx_fn fn, void *ctx)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(zx279131_eth_register_pon_rx);
+
+int zx279131_eth_register_pon_bearer_lookup(zx279131_pon_lookup_bearer_fn fn)
+{
+	WRITE_ONCE(zx_zwrt_pon_lookup_bearer_fn, fn);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(zx279131_eth_register_pon_bearer_lookup);
 
 int zx279131_eth_pon_tx_gem(struct sk_buff *skb, u16 gemid,
 			    u8 tcont_slot, u8 prio)

@@ -1188,6 +1188,40 @@ int zx279131_pon_first_data_tcont(void)
 }
 EXPORT_SYMBOL_GPL(zx279131_pon_first_data_tcont);
 
+bool zx279131_pon_lookup_offload_bearer(u8 *tcont_idx, u16 *gem_id)
+{
+	struct zx279131_pon *pon = g_pon;
+	unsigned long flags;
+	u16 found_gem = 0;
+	int slot, i;
+
+	if (!pon || READ_ONCE(pon->onu_state) != ZX131_STATE_O5)
+		return false;
+
+	slot = zx279131_pon_first_data_tcont();
+	if (slot < 0)
+		return false;
+
+	spin_lock_irqsave(&zx131_data_lock, flags);
+	for (i = 0; i < zx131_data_gem_cnt; i++) {
+		if (zx131_data_gems[i].up) {
+			found_gem = zx131_data_gems[i].gemid;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&zx131_data_lock, flags);
+
+	if (!found_gem)
+		return false;
+
+	if (tcont_idx)
+		*tcont_idx = (u8)slot;
+	if (gem_id)
+		*gem_id = found_gem;
+	return true;
+}
+EXPORT_SYMBOL_GPL(zx279131_pon_lookup_offload_bearer);
+
 int zx279131_pon_ensure_tcont(u16 alloc_id)
 {
 	struct zx279131_pon *pon = g_pon;
@@ -2984,6 +3018,7 @@ static int zx131_probe(struct platform_device *pdev)
 		of_property_read_u32(dev->of_node, "bosa-i2c-addr", &bosa_addr);
 		pon->bosa_i2c_addr = (u16)bosa_addr;
 	}
+	zx279131_eth_register_pon_bearer_lookup(zx279131_pon_lookup_offload_bearer);
 	if (zx279131_eth_register_pon_rx(zx131_pon_rx_cb, pon) == 0)
 		dev_info(dev, "probe: registered PON RX hook with eth\n");
 	else
@@ -3130,6 +3165,7 @@ err_dbg:
 err_group:
 	device_remove_group(&ndev->dev, &zx131_xpon_group);
 err_netdev:
+	zx279131_eth_register_pon_bearer_lookup(NULL);
 	zx279131_eth_register_pon_rx(NULL, NULL);
 	platform_set_drvdata(pdev, NULL);
 	g_pon = NULL;
@@ -3147,6 +3183,7 @@ static void zx131_remove(struct platform_device *pdev)
 	cancel_delayed_work_sync(&pon->work);
 	debugfs_remove_recursive(pon->dbgdir);
 	device_remove_group(&ndev->dev, &zx131_xpon_group);
+	zx279131_eth_register_pon_bearer_lookup(NULL);
 	zx279131_eth_register_pon_rx(NULL, NULL);
 	zx279131_pon_register_tx(NULL);
 	zx279131_pon_register_omci_rx(NULL);

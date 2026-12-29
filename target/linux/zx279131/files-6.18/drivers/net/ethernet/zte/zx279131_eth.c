@@ -340,21 +340,20 @@ static void zx_switch_init(struct zx_eth *eth)
 	sw_w(eth, SW_BRG_CFG8, 0x00260000);
 
 	/*
-	 * SW_BRG_ISOLATE(p): 1 = allowed destination port (OEM ZX279131 runtime
-	 * verified on SKD848 stock: 0x39e/39d/39b/397/38f/39f/31f/39f/39f).
-	 * Keep Port 0 (PP_DOPC/CPU) reachable for L3/management frames and allow
-	 * BRG hardware FDB auto-learning to forward UNI 1..4 <-> UNI and IDM 8..9
-	 * directly; upstream 0x001 forced every L2 frame through the CPU bridge.
+	 * SW_BRG_ISOLATE(p): 1 = allowed destination port. Enable BRG hardware
+	 * FDB forwarding between UNI 1..4, Port 0 (PP_DOPC/CPU) and IDM 8..9
+	 * (Wi-Fi), while keeping p5/p6/p7 at upstream defaults to avoid routing
+	 * into uninitialised switch ports (OEM full-mesh p5/p6/p7 caused link
+	 * re-training down to 100M on 8ea554c).
 	 */
-	{
-		static const u32 isolate_mask[10] = {
-			0x39e, 0x39d, 0x39b, 0x397, 0x38f,
-			0x39f, 0x39f, 0x31f, 0x39f, 0x39f
-		};
-
-		for (i = 0; i < 10; i++)
-			sw_w(eth, SW_BRG_ISOLATE(i), isolate_mask[i]);
-	}
+	sw_w(eth, SW_BRG_ISOLATE(0), 0x31e);
+	sw_w(eth, SW_BRG_ISOLATE(1), 0x31d);
+	sw_w(eth, SW_BRG_ISOLATE(2), 0x31b);
+	sw_w(eth, SW_BRG_ISOLATE(3), 0x317);
+	sw_w(eth, SW_BRG_ISOLATE(4), 0x30f);
+	sw_w(eth, SW_BRG_ISOLATE(7), 0x001);
+	sw_w(eth, SW_BRG_ISOLATE(8), 0x31f);
+	sw_w(eth, SW_BRG_ISOLATE(9), 0x31f);
 
 	/* SDET & SADM (matches tm_switch_sdet_initial & tm_switch_sadm_initial) */
 	sw_w(eth, 0x04000, 0x3000000cU);

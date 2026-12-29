@@ -98,3 +98,30 @@ str (w21 << 16), [x0]     ; IDM_TX_DOORBELL = (提交包数 << 16) | 低16位回
 - `fast_add_l2entry`/`fast_add_l3v4entry` 维护软件 0x48B 节点哈希链表；`fast_invalid_cache`/`fast_flush_cache` 为纯 `ret` 空桩。
 - 全 `k0.bin` 无其它 fast→硬件刷表函数；扫描原厂备份各分区（`mtd3-kernel0`/`mtd4-middleware`/`mtd7-others`/`mtd10-osgi`/`mtd11-plugin_data`）也未发现 `fastpath.ko` 一类模块。
 - 因此**不得假定存在原厂 fast 硬件表编程接口**；原厂 L2 硬件转发由 Switch BRG FDB/VLAN 表（`brg_ram_set`）+ IDM/Wi-Fi 交接承担，fast proc 是软件快转控制面。
+
+## 八、续挖：`switch_brg_init` 与上游 `zx_switch_init` 逐寄存器对照
+
+原厂 `switch_brg_init`@`0x378158..0x3782bc`（全部 17 次上传寄存器写入）vs 上游 `zx279131_eth.c` `zx_switch_init`：
+
+| 寄存器 | 上游（af0d1cd） | SKD849 原厂 | 判定 |
+|---|---|---|---|
+| `0x1c004` SW_BRG_EN | `0x002003ff` | `0x002003ff` | 一致 |
+| `0x1c008` SW_BRG_CFG8 | `0x00260000` | `0x00260000` | 一致 |
+| `0x1c014` SW_BRG_CFG14 | `0x01000000` | `0x01000000` | 一致 |
+| `0x1c01c` SW_BRG_CFG1C | `0x00078001` | `0x00078001` | 一致 |
+| `0x1c050` SW_BRG_CFG50 | `0xffffffff` | `0xfffffffa` | 差异 |
+| `0x1c1c0` SW_BRG_CFG1C0 | `0x000000ff` | `0x000003ff` | 差异 |
+| `0x1c1c4` SW_BRG_CFG1C4 | `0x00055555` | `0x00055555` | 一致 |
+| `0x1c2c0` SW_BRG_CFG2C0 | `0xfffffcfe` | `0xffffffff` | 差异 |
+| `0x1c300` SW_BRG_CFG300 | `0x00ffffff` | `0x00ffffff` | 一致 |
+| `0x1c304` SW_BRG_CFG304 | `0xffffffff` | `0x00000018` | 显著差异 |
+| `0x1c340` SW_BRG_CFG340 | `0x3d5ff7ff` | `0x155557ff` | 显著差异 |
+| `0x1c344` SW_BRG_CFG344 | `0x0000001e` | `0x00000018` | 差异 |
+| `0x1c380` SW_BRG_CFG380 | `0x0000031f` | `0x00000319` | 差异 |
+| `0x1c63c` SW_BRG_CFG63C | `0xaaaaaaaa` | `0xaaaaaaaa` | 一致 |
+| `0x1c3dc` (port7) | `0x001` | `0x100` | 差异 |
+| `0x1c3e0` (port8) | `0x001` | `0x080` | 差异 |
+| `SW_BRG_ISOLATE` port0..6,9 | `0x31e` / `0x001` 全端口隔离 | **不写**（仅 port7/8 互隔） | 策略差异；原厂复位默认未证实 |
+
+**结论**：上游 Switch BRG 基线有 9 处与原厂不同（含 `0x1c304`/`0x1c340`/`0x1c1c0` 等显著差异），与 PP CFG0 的冲突结论一致：上游来自 F7610U/F7610M0，不是 SKD849 原厂移植。
+**不得把原厂单个寄存器值搬入上游基线**；且原厂未写 `0x1c3c0..0x1c3d8` 时硬件复位默认值尚无证据，不能假定为 0 或全允许（我此前"原厂 port0..6 不隔离"的说法缺少复位值证据，予以撤回）。

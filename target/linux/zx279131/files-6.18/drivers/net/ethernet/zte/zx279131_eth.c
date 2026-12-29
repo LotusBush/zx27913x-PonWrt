@@ -399,18 +399,22 @@ static void zx_switch_init(struct zx_eth *eth)
 	sw_w(eth, 0x14788, 0x10041505U);
 
 	/* BRG init (from U-Boot + plat.ko + tm.ko DOPC port 0 forward) */
+	/* OEM fixed-form BRG core (F7610M switch_brg_init@0xcbe0 and
+	 * SKD849 stock switch_brg_init@0x378158 agree value-by-value on all
+	 * registers below).  This is a coherent subsystem swap paired with
+	 * zx_switch_brg_sync_work(); CLA registers are untouched. */
 	sw_w(eth, SW_BRG_EN, 0x002003ff);
-	sw_w(eth, SW_BRG_CFG340, 0x3d5ff7ff);
-	sw_w(eth, SW_BRG_CFG344, 0x0000001e);
-	sw_w(eth, SW_BRG_CFG380, 0x0000031f);
+	sw_w(eth, SW_BRG_CFG340, 0x155557ff);
+	sw_w(eth, SW_BRG_CFG344, 0x00000018);
+	sw_w(eth, SW_BRG_CFG380, 0x00000319);
 	sw_w(eth, SW_BRG_CFG63C, 0xaaaaaaaa);
-	sw_w(eth, SW_BRG_CFG1C0, 0x000000ff);
+	sw_w(eth, SW_BRG_CFG1C0, 0x000003ff);
 	sw_w(eth, SW_BRG_CFG1C4, 0x00055555);
 	sw_w(eth, SW_BRG_AGING, 0x000bf874);
-	sw_w(eth, SW_BRG_CFG2C0, 0xfffffcfe);
+	sw_w(eth, SW_BRG_CFG2C0, 0xffffffff);
 	sw_w(eth, SW_BRG_CFG300, 0x00ffffff);
-	sw_w(eth, SW_BRG_CFG304, 0xffffffff);
-	sw_w(eth, SW_BRG_CFG50, 0xffffffff);
+	sw_w(eth, SW_BRG_CFG304, 0x00000018);
+	sw_w(eth, SW_BRG_CFG50, 0xfffffffa);
 	sw_w(eth, SW_BRG_CFG14, 0x01000000);
 	sw_w(eth, SW_BRG_CFG1C, 0x00078001);
 	sw_w(eth, SW_BRG_CFG8, 0x00260000);

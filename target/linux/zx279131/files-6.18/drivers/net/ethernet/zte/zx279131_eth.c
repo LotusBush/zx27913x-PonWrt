@@ -340,20 +340,17 @@ static void zx_switch_init(struct zx_eth *eth)
 	sw_w(eth, SW_BRG_CFG8, 0x00260000);
 
 	/*
-	 * SW_BRG_ISOLATE(p): 1 = allowed destination port. Enable BRG hardware
-	 * FDB forwarding between UNI 1..4, Port 0 (PP_DOPC/CPU) and IDM 8..9
-	 * (Wi-Fi), while keeping p5/p6/p7 at upstream defaults to avoid routing
-	 * into uninitialised switch ports (OEM full-mesh p5/p6/p7 caused link
-	 * re-training down to 100M on 8ea554c).
+	 * Isolate physical ports 1..4 from each other so all L2 switching
+	 * goes through Linux bridge/netdev, allowing any port to serve as WAN.
+	 * Keep Port 0 (PP_DOPC) able to forward offloaded downstream frames to ports 1..4 and 8..9.
+	 * Restrict IDM Ports 8..9 to forward only to Port 0 (PP_CLA).
 	 */
 	sw_w(eth, SW_BRG_ISOLATE(0), 0x31e);
-	sw_w(eth, SW_BRG_ISOLATE(1), 0x31d);
-	sw_w(eth, SW_BRG_ISOLATE(2), 0x31b);
-	sw_w(eth, SW_BRG_ISOLATE(3), 0x317);
-	sw_w(eth, SW_BRG_ISOLATE(4), 0x30f);
+	for (i = 1; i <= ZX_NR_PORTS; i++)
+		sw_w(eth, SW_BRG_ISOLATE(i), 0x001);
 	sw_w(eth, SW_BRG_ISOLATE(7), 0x001);
-	sw_w(eth, SW_BRG_ISOLATE(8), 0x31f);
-	sw_w(eth, SW_BRG_ISOLATE(9), 0x31f);
+	sw_w(eth, SW_BRG_ISOLATE(8), 0x001);
+	sw_w(eth, SW_BRG_ISOLATE(9), 0x001);
 
 	/* SDET & SADM (matches tm_switch_sdet_initial & tm_switch_sadm_initial) */
 	sw_w(eth, 0x04000, 0x3000000cU);

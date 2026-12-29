@@ -43,3 +43,33 @@ str  data[0] -> base + 0x1c01c  ; 写 data[0] 触发硬件间接写
 1. `switch_brg_init` / `switch_idm_init` 的完整寄存器基线与 IDM port8/9 ↔ 物理端口矩阵。
 2. `brg_ram_set` 各 `ram_id` 对应的 FDB/VLAN 表项 3-word 编码（`switch_add_mac` / `switch_add_port_to_vlan` 调用参数）。
 3. `idm_T/X_fwd_*` 与 `wifi_fwd_Tx/Rx` 的 doorbell/队列交接时序（哪些导出函数被 Wi-Fi vendor `.ko` 调用）。
+
+## 六、续挖：Switch 硬件表项编码与 IDM 交接软件层（file offset）
+
+### 6.1 `switch_add_port_to_vlan` @ `0x377bb4` → `brg_ram_set` 参数
+签名 `(w0=vid, w1=port, w2=tag_mode)`，完整反汇编得到：
+- `addr = vid & 0xfff`，**`ram_id = 8`**，`data = &stack[0x30]`（3 words）
+- 先 `brg_ram_set(addr, &data, 8)` 读出现有表项到 `w[0]`（[x29,#48]）
+- `bitpos = (port << 1) + 1`（port 0..9 → bit1..19）
+- `w[0] = (old | 1) & ~(3 << bitpos) | ((tag_mode & 3) << bitpos)`
+- 再 `brg_ram_set(addr, &data, 8)` 写回
+
+即 **VLAN 表项 = `ram_id 8`、地址 = VID、3-word 数据，w[0] bit0 = enable，每端口占 2 bit（从 bit1 起）存 tag_mode(0..3)**。
+
+### 6.2 `switch_add_mac` @ `0x377368` → `brg_ram_set` 参数
+- 4-way 哈希桶：`w23 = bucket (0..3)`，循环比对 4 路；哈希由 `brg_cal_mac_hash`@`0x3770b0` 计算
+- 表项缓冲 `[x29,#0x40..0x4f]`：字节 `#65..#70` 为 6-byte MAC，`#71 = (vid&0xff)` 与端口位组合，`#72 = ((vid>>8)&0xf) | 0xf0`，`#73` 控制位；`w21 = 1 << port`
+- 调 `brg_ram_set(addr=w20, data=&[x29,#0x40], ram_id=w23)`，即 **FDB 表按 `ram_id = hash bucket(0..3)` 分 4 组**
+
+### 6.3 IDM / Wi-Fi 交接软件层
+- `wifi_fwd_Tx`@`0x3762ac` 与 `wifi_fwd_Rx`@`0x376470` 结构完全对称：
+  - 上下文 `x22 = 0x515000+0x9f0`，`[x22+56]` 指向 Tx/Rx 队列控制块
+  - Tx 查 `[ctrl+104]`（队列计数）vs `[0x451000+984]`（阈值），超限则 `0x5258f0+784` 计数++ 并告警；否则入队 `x1+0x88`、计数 `+792`++、`[ctrl-32]`++，最后调 `0x170e90`/`0x170f00`（IRQ/doorbell 触发）并置 `[ctrl+0]`=1
+  - Rx 对应 `[ctrl+160]`、入队 `x1+0xc0`、计数 `+808`/`+816`、置 `[ctrl+1]`=1
+- `idm_divt_int_handler`@`0x37537c`、`idm_divr_int_handler`@`0x3753bc`、`div_common_tasklet`@`0x375348` 均为 tasklet/spinlock 包装，不直接写 MMIO。
+- `Idm_Flow_CTRL_Init`@`0x375330` / `Idm_Flow_CTRL_Mode_Set`@`0x37563c` 仅操作软件状态数组 `0x516000+0x9f0+0x40`，不写 MMIO。
+
+### 仍开放（未证实，不得推断）
+- IDM 硬件 doorbell / TX-RX ring MMIO 寄存器的确切偏移（在 `idm_net_*` 等未展开函数中）。
+- `brg_ram_set` 的 `ram_id` 全表（除已证实的 FDB 0..3、VLAN 8）及对应地址空间。
+- 原厂 fast 表从软件哈希节点刷到硬件的导出接口与硬件格式。

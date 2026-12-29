@@ -224,7 +224,6 @@ struct zx_eth {
 	struct napi_struct napi;
 	struct mii_bus *mii;
 	struct delayed_work phy_work;
-	struct delayed_work brg_work;
 	struct hrtimer tx_timer;
 
 	void __iomem *pp;

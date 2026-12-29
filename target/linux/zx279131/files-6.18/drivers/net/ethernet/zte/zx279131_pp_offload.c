@@ -2879,11 +2879,30 @@ int zx279131_pp_offload_init(struct zx_eth *eth)
 		pp_w(eth, PP_SNAT_SIP(i), 0);
 	}
 
-	/* OEM fixed-form CLA mode: eth.c already programmed CFG0=0x3812/CFG1=0x4
-	 * and OEM RED descriptors.  Do not write upstream-only CLA control
-	 * registers (CFG2/EN/OTH_IDX/OUTSPACE/OMCI_Q/MTU_UP) or reprogram the
-	 * upstream 18-word CLA RAM tables. */
+	/* OEM complete CLA context (F7610M tm.ko tm_pp_cla_initial + claRegTable):
+	 * OEM also programs CFG2/MTU/OMCI_Q/OUTSPACE/HASH_POLY and the CLA RAM
+	 * tables; only CFG0/CFG1/OTH_IDX action bits differ from upstream.
+	 * Keep the full CLA table programming, but set OEM action values. */
+	pp_w(eth, PP_CLA_MTU_UP, 0x7fff7fffU);
+	pp_w(eth, PP_CLA_OMCI_Q, 0xe0000000U);
+	pp_w(eth, PP_CLA_HASH_POLY, 0x0000e4e4U);
+	pp_w(eth, PP_CLA_HASH_POLY1, 0U);
+	pp_w(eth, PP_CLA_OUTSPACE, 3U);
+	pp_w(eth, PP_CLA_CACHE_SEL, 0U);
+	pp_w(eth, PP_CLA_FLOW_STA_CFG, 0x0000000fU);
 	pp_w(eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
+	pp_w(eth, PP_CLA_OTH_IDX, 0x0000372cU); /* OEM: other-L3 action = 0 (fwd) */
+	pp_w(eth, 0x04094U, 1U);
+	pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
+	pp_w(eth, PP_CLA_CFG2, 0x7fff479eU);
+	pp_w(eth, PP_CLA_CFG0, 0x00003812U);
+	pp_w(eth, PP_CLA_CFG1, 0x4);
+	pp_w(eth, PP_CLA_EN, 0x1);
+
+	ret = zx_pp_program_cla_tables(eth);
+	if (ret)
+		goto err_restore_cfg;
+
 	zx_pp_sync_cla_mode_locked(offload);
 
 	offload->netdev_nb.notifier_call = zx_pp_netdev_event;

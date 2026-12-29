@@ -153,3 +153,10 @@ PP CLA 与 IDM 完全空闲，桥接帧全部经 `SMAC0` CPU 口转发（cpu0 �
 ### 9.3 路线选择（不混搭）
 - **上游路径**：PP CLA 18-word 流表 + USCH + IDM；BRG 核心配置导向 port0/PP；无 BRG FDB/VLAN 编程；UNI↔UNI 流为 `-EOPNOTSUPP`。此路径已证实能跑基础 L2/LuCI，但不能满足 UNI↔UNI 与桥接硬件 L2/L3 贯通。
 - **OEM 固定形式**：BRG 核心 17 项寄存器 + `brg_ram_set` FDB/VLAN 表 + IDM port8/9 Wi-Fi 交接 + `switch.ko` HFF。以实现 OpenWrt 下 L2/L3 全硬件贯通为目标，应按该路径整体逐层移植并在 `af0d1cd` 基线上单变量实机认证，不把 OEM 单个寄存器或表项字面值拼入上游上下文。
+
+### 9.4 OEM BRG 子系统整体候选（commit `bf3c98e`，待实机认证）
+在 `af0d1cd` 基线上，**仅替换 BRG 子系统**，CLA 寄存器完全不动：
+- `zx_switch_init` BRG 核心块中 8 项与两家 OEM 不一致的寄存器改为 F7610M + SKD849 stock 共同值：`0x1c340=0x155557ff`、`0x1c344=0x18`、`0x1c380=0x319`、`0x1c1c0=0x3ff`、`0x1c2c0=0xffffffff`、`0x1c304=0x18`、`0x1c050=0xfffffffa`（`0x1c050` 上游 `0xffffffff`；共 7 项 + 注释，见源码）；`SW_BRG_AGING` 因 SKD849 stock `brg_init` 未写、复位值无证据，保持上游原值不动。
+- 配合 `zx_switch_brg_sync_work` 按 Linux bridge 成员动态生成 `SW_BRG_ISOLATE(0..9)` egress mask（同桥物理口开放硬件 L2，异桥/WAN 保持仅到 port0）。
+- 这是「OEM 固定形式 BRG 核心 + 隔离策略」作为一个自洽子系统的整体替换，不是把 OEM 单值拼入上游 BRG 上下文；`PP_CLA_CFG0/CFG1/CFG2` 等仍为上游 `0x7812/0x2/0x7fff479e`。
+- 编译通过，镜像 sha `1005c43e3ddb19f3609d525081c6309673df6a55f0d7e4e57714ea8ccbb20a04`，归档 `.../2026-12-29-16-37-44-oem-brg-candidate/`，调试机 `D:\tftp32\ponwrt-skd849-oem-brg-candidate.bin`；**未实机认证，不称成功**，基线 `ceec5ec1` 未覆盖。

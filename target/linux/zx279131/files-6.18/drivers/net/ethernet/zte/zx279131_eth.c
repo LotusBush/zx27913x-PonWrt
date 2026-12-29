@@ -323,18 +323,20 @@ static void zx_switch_init(struct zx_eth *eth)
 	sw_w(eth, 0x14788, 0x10041505U);
 
 	/* BRG init (from U-Boot + plat.ko + tm.ko DOPC port 0 forward) */
+	/* OEM fixed-form BRG core (F7610M switch_brg_init@0xcbe0 and SKD849
+	 * stock switch_brg_init@0x378158 agree value-by-value). */
 	sw_w(eth, SW_BRG_EN, 0x002003ff);
-	sw_w(eth, SW_BRG_CFG340, 0x3d5ff7ff);
-	sw_w(eth, SW_BRG_CFG344, 0x0000001e);
-	sw_w(eth, SW_BRG_CFG380, 0x0000031f);
+	sw_w(eth, SW_BRG_CFG340, 0x155557ff);
+	sw_w(eth, SW_BRG_CFG344, 0x00000018);
+	sw_w(eth, SW_BRG_CFG380, 0x00000319);
 	sw_w(eth, SW_BRG_CFG63C, 0xaaaaaaaa);
-	sw_w(eth, SW_BRG_CFG1C0, 0x000000ff);
+	sw_w(eth, SW_BRG_CFG1C0, 0x000003ff);
 	sw_w(eth, SW_BRG_CFG1C4, 0x00055555);
 	sw_w(eth, SW_BRG_AGING, 0x000bf874);
-	sw_w(eth, SW_BRG_CFG2C0, 0xfffffcfe);
+	sw_w(eth, SW_BRG_CFG2C0, 0xffffffff);
 	sw_w(eth, SW_BRG_CFG300, 0x00ffffff);
-	sw_w(eth, SW_BRG_CFG304, 0xffffffff);
-	sw_w(eth, SW_BRG_CFG50, 0xffffffff);
+	sw_w(eth, SW_BRG_CFG304, 0x00000018);
+	sw_w(eth, SW_BRG_CFG50, 0xfffffffa);
 	sw_w(eth, SW_BRG_CFG14, 0x01000000);
 	sw_w(eth, SW_BRG_CFG1C, 0x00078001);
 	sw_w(eth, SW_BRG_CFG8, 0x00260000);
@@ -547,56 +549,37 @@ static void zx_pp_init(struct zx_eth *eth)
 	for (i = 4; i < 8; i++)
 		pp_w(eth, 0x000a0 + i * 4, 0x8100);
 
-	/* RED queue config (matches tm.ko tm_pp_red_initial & plat.ko pp_red_init;
-	 * always write P3..P1 before P0 since P0 triggers indirect RAM commit).
-	 */
+	/* OEM fixed-form PP RED/CLA subsystem (SKD849 stock pp_red_init@0x372618,
+	 * pp_cla_init@0x372c1c; F7610M official pp_cla_init@0x87c8 agrees).
+	 * RED helper 0x3723d8(q, &{p0,p1,p2,p3}, ram_id) writes (ram_id<<22)|q
+	 * to 0x0c014 and P0 last to commit.  OEM programs ram_id=0 (0x108 queues)
+	 * and ram_id=6 (9 ports), all {0x80800400,0,0,0}; no ram_id=1/2 loops.
+	 * Do not mix with upstream's CLA trap-mode context. */
 	for (q = 0; q < 0x108; q++) {
-		u32 p0 = (q < 8) ? ((2047U << 11) | 64U) : ((3072U << 11) | 32U);
-
 		readl_poll_timeout(eth->pp + PP_RED_BUSY, stat, stat & 1, 1, 5000);
 		pp_w(eth, PP_RED_CMD, q);
 		pp_w(eth, PP_RED_P3, 0);
 		pp_w(eth, PP_RED_P2, 0);
 		pp_w(eth, PP_RED_P1, 0);
-		pp_w(eth, PP_RED_P0, p0);
-	}
-	for (q = 0; q < 0x108; q++) {
-		readl_poll_timeout(eth->pp + PP_RED_BUSY, stat, stat & 1, 1, 5000);
-		pp_w(eth, PP_RED_CMD, 0x00800000U | q);
-		pp_w(eth, PP_RED_P3, 0);
-		pp_w(eth, PP_RED_P2, 0);
-		pp_w(eth, PP_RED_P1, 0);
-		pp_w(eth, PP_RED_P0, (512U << 13) | 32U);
-	}
-	for (q = 0; q < 0x100; q++) {
-		readl_poll_timeout(eth->pp + PP_RED_BUSY, stat, stat & 1, 1, 5000);
-		pp_w(eth, PP_RED_CMD, 0x01000000U | q);
-		pp_w(eth, PP_RED_P3, 0x00000020U);
-		pp_w(eth, PP_RED_P2, 0x00100200U);
-		pp_w(eth, PP_RED_P1, 0x0100ff80U);
-		pp_w(eth, PP_RED_P0, 0xff803fffU);
+		pp_w(eth, PP_RED_P0, 0x80800400U);
 	}
 	for (q = 0; q < 9; q++) {
 		readl_poll_timeout(eth->pp + PP_RED_BUSY, stat, stat & 1, 1, 5000);
-		pp_w(eth, PP_RED_CMD, 0x01800000U | q);
+		pp_w(eth, PP_RED_CMD, (6U << 22) | q);
 		pp_w(eth, PP_RED_P3, 0);
 		pp_w(eth, PP_RED_P2, 0);
 		pp_w(eth, PP_RED_P1, 0);
-		pp_w(eth, PP_RED_P0, (3072U << 12) | 64U);
+		pp_w(eth, PP_RED_P0, 0x80800400U);
 	}
 	pp_w(eth, 0x0c040, 0x000003ffU);
 	pp_w(eth, 0x0c070, 0x00001fffU);
 	pp_w(eth, 0x0c074, (0x3fffU << 15) | 0x1fffU);
-	pp_w(eth, 0x0c004, 0x0000001eU);
+	pp_w(eth, PP_RED_CMD, 0x00000008U);
 	pp_w(eth, 0x0c060, 0x00000007U);
 
-	/* CLA (enable dn_unicast_ctrl | dn_multicast_ctrl | dn_broadcast_ctrl for CPU trap) */
-	pp_w(eth, PP_CLA_CFG0, 0x00037892U);
-	pp_w(eth, PP_CLA_CFG1, 0x2);
-	pp_w(eth, PP_CLA_CFG2, 0x7fff479eU);
-	pp_w(eth, PP_CLA_EN, 0x1);
-	pp_w(eth, 0x04134, 0xe0000000U); /* Downstream OMCI -> CPU queue 7 (Ring 15) */
-	pp_w(eth, 0x04488, 0x7fff7fffU); /* Upstream MTU */
+	/* OEM CLA fixed form: CFG0=0x3812, CFG1=0x4; no CFG2/EN/OTH_IDX/OUTSPACE */
+	pp_w(eth, PP_CLA_CFG0, 0x00003812U);
+	pp_w(eth, PP_CLA_CFG1, 0x4);
 
 	/* UADM & QMG */
 	pp_w(eth, 0x08044, 0x00fac688U);
@@ -672,7 +655,7 @@ static void zx_pp_init(struct zx_eth *eth)
 	pp_w(eth, PP_DMA_CFG34, 0x80);
 	pp_w(eth, PP_DMA_CFG20, 0x40);
 	pp_w(eth, PP_DMA_CFG24, 0x40);
-	pp_w(eth, PP_DMA_CFG3C, 0x00400040);
+	pp_w(eth, PP_DMA_CFG3C, 0x00200020);
 	pp_w(eth, PP_DMA_TX0_PA, (u32)eth->tx0_pa);
 	pp_w(eth, PP_DMA_TX1_PA, (u32)eth->tx1_pa);
 

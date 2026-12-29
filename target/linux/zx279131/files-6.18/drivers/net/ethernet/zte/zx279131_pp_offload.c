@@ -1003,53 +1003,9 @@ static int zx_pp_set_extra_index_active(struct zx_eth *eth, bool active)
 
 static void zx_pp_sync_cla_mode_locked(struct zx_pp_offload *offload)
 {
-	struct zx_eth *eth = offload->eth;
-	u32 tcp_mask = offload->orig_ttl_cfg & 0x03f0U;
-	u32 ttl_cfg;
-	u32 cfg0;
-
-	if (!tcp_mask)
-		tcp_mask = 0x0070U;
-	ttl_cfg = (offload->orig_ttl_cfg & ~0x03ffU) | tcp_mask | 0x5U;
-
-	pp_w(eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
-
-	if (!offload->enabled || offload->flows_active == 0) {
-		if (offload->hw_cla_active) {
-			zx_pp_set_extra_index_active(eth, false);
-			pp_w(eth, PP_CLA_CFG2, offload->orig_cla_cfg2);
-			offload->hw_cla_active = false;
-		}
-		pp_w(eth, PP_CLA_TTL_CFG, ttl_cfg);
-		pp_w(eth, 0x04094U, 1U);
-		pp_w(eth, PP_CLA_OUTSPACE, 3U);
-		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
-		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
-		pp_w(eth, PP_CLA_CFG0, offload->orig_cla_cfg0);
-		sw_w(eth, 0x00230, 0x800U);
-		return;
-	}
-
-	if (!offload->hw_cla_active) {
-		zx_pp_set_extra_index_active(eth, true);
-		pp_w(eth, PP_CLA_CFG2, 0x7fff479eU);
-		pp_w(eth, PP_CLA_TTL_CFG, ttl_cfg);
-		pp_w(eth, 0x04094U, 1U);
-		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
-		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
-		pp_w(eth, PP_CLA_OUTSPACE, 3U);
-		sw_w(eth, 0x00230, 0U);
-		offload->hw_cla_active = true;
-	}
-
-	cfg0 = offload->orig_cla_cfg0;
-	cfg0 &= ~(BIT(15) | BIT(7) | BIT(3) | BIT(1) | BIT(0));
-	cfg0 |= BIT(17) | BIT(16) | BIT(13) | BIT(12) | BIT(11) | (1U << 4);
-	if (offload->dn_flows_active > 0)
-		cfg0 &= ~BIT(14);
-	else
-		cfg0 |= BIT(14);
-	pp_w(eth, PP_CLA_CFG0, cfg0);
+	/* OEM fixed-form CLA: CFG0/CFG1/CFG2/OUTSPACE/OTH_IDX/TTL are init-only
+	 * and never rewritten at runtime.  Only the local IPv4 alias is dynamic. */
+	pp_w(offload->eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
 }
 
 static struct zx_pp_flow_entry *
@@ -2923,22 +2879,11 @@ int zx279131_pp_offload_init(struct zx_eth *eth)
 		pp_w(eth, PP_SNAT_SIP(i), 0);
 	}
 
-	pp_w(eth, PP_CLA_MTU_UP, 0x7fff7fffU);
-	pp_w(eth, PP_CLA_OMCI_Q, 0xe0000000U);
-	pp_w(eth, PP_CLA_HASH_POLY, 0x0000e4e4U);
-	pp_w(eth, PP_CLA_HASH_POLY1, 0U);
-	pp_w(eth, PP_CLA_OUTSPACE, 3U);
-	pp_w(eth, PP_CLA_CACHE_SEL, 0U);
-	pp_w(eth, PP_CLA_FLOW_STA_CFG, 0x0000000fU);
+	/* OEM fixed-form CLA mode: eth.c already programmed CFG0=0x3812/CFG1=0x4
+	 * and OEM RED descriptors.  Do not write upstream-only CLA control
+	 * registers (CFG2/EN/OTH_IDX/OUTSPACE/OMCI_Q/MTU_UP) or reprogram the
+	 * upstream 18-word CLA RAM tables. */
 	pp_w(eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
-	pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
-	pp_w(eth, 0x04094U, 1U);
-	pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
-
-	ret = zx_pp_program_cla_tables(eth);
-	if (ret)
-		goto err_restore_cfg;
-
 	zx_pp_sync_cla_mode_locked(offload);
 
 	offload->netdev_nb.notifier_call = zx_pp_netdev_event;

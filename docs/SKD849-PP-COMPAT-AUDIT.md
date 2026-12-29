@@ -59,3 +59,20 @@
   **ZTE F7610U / F7610M0**，**不是 SKD849**；因此两套反编译结果不默认兼容有直接来源证据。
 - 原厂 stock 固件实际用什么路径完成 UNI↔UNI / Wi-Fi↔LAN 转发（`switch_brg_init` + `fast_add_l2entry`/`fast_add_l3v4entry` + `idm_T/X_fwd_*`/`wifi_fwd_Tx/Rx` 的完整交接，尚未逐层反编译完毕）。
 - 原厂 `0x3812` 模式下硬件 CLA RAM 的实际组织与端口编号（原厂内核无软件写表代码，可能全部由 boot 阶段/固定映射决定）。
+
+## 五、F7610M（中兴官方，上游 F7610U 兄弟机型）材料核查
+
+备份目录：`/home/work/zx21973x/temp/a_backup/f7610m/`（用户 2026-12-29 提供）。
+
+### 已证实
+- `mtd1-u-boot.bin`（896 KiB）字符串表含 `F7610M0` / `F7610M` / `F7610U` / `F7600M` / `F7600U` / `F7010U` 等型号族 + `RSA Verify OK` / `verify vmlinuz success!!` / `zboot info init done!`，证实 F7610M 与上游反编译对象 F7610U 同属中兴 F76xx 官方平台，与创维 SKD849 为不同产品线。
+- 分区清单：`mtd7-kernel1.bin` / `mtd8-kernel2.bin`（各 35 MiB，A/B 内核槽）、`mtd9-osgi1.bin`/`mtd10-osgi2.bin`（各 57 MiB，UBI）、`mtd11-plugin_data.bin`（65 MiB，UBI）、`mtd12-rootfs.bin`（35 MiB）、`mtd3-parameter_tags.bin`（全 0xFF）等。
+- `f7610m-full-raw.bin`（272 MiB）几何：`UBI#` 间隔 `0x21000 = 64×2112` → 2K data + 64B OOB 交错；三种 OOB 剥离后 gzip/xz/squashfs 均无法提取有效内核。
+
+### 阻塞（三方数值比对未闭环）
+`mtd7-kernel1.bin` / `mtd8-kernel2.bin` 头为 `999999994444444455555555aaaaaaaa 00010000 <高熵数据>`：
+- 全 2 MiB 块熵 **7.94–7.98**（尾部 0xFF 填充），无 `Linux version`、无 `__ksymtab`、无 uImage magic；
+- 仅 2 处 gzip 候选，deflate 均报 `invalid stored block lengths` / `invalid distance code`；
+- U-Boot 含 `RSA Verify OK` 等安全启动路径，说明中兴官方内核槽为**加密/签名封装**，离线备份无明文 Image。
+
+**因此无法从 F7610M 分区备份反编译 PP 寄存器与上游 F7610U 源码做三方数值比对**；当前只有「上游 F7610U 源码 vs SKD849 明文原厂」两方逐寄存器对照（9+ 处差异）+ F7610M 型号族旁证。若要闭环，需 F7610M 设备端验签解密后的明文 kernel（U-Boot 阶段 RAM dump 或运行态内核镜像导出），不靠猜测补第三方的寄存器值。

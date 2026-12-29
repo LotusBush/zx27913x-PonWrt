@@ -20,9 +20,13 @@ gzip @`0x2d8` 解压 → `/home/work/tmp/skd849-stock/k0.bin`（8,239,968 B，st
 |---|---|---|
 | `0x36f0bc` | `pp_red_init` @ `0x372618` | RED 队列配置（`0xc014`/`0xc01c..0xc028` 4-word 写，264 + 9 项） |
 | `0x36f0c0` | `pp_dma_init` @ `0x3722e4` | DMA 寄存器基线（`base+0x18000` 块） |
-| `0x36f0c4` | `pp_usch_init` @ `0x372a3c` | USCH：`base+0x20014/1c/20/24` 30 次轮询写 |
-| `0x36f0c8` | `pp_uopc_init` @ `0x372b28` | UOPC：`base+0x28014/1c/20/24` 30 次轮询写 |
-| `0x36f0cc` | `pp_dopc_init` @ `0x372c14` | DOPC 初始化 |
+| `0x36f0c4` | `pp_usch_init` @ `0x372a3c` | **8 字节空桩**（详见 `SKD849-PP-COMPAT-AUDIT.md` 勘误） |
+| `0x36f0c8` | `pp_uopc_init` @ `0x372b28` | **8 字节空桩** |
+| `0x36f0cc` | `pp_dopc_init` @ `0x372c14` | **8 字节空桩** |
+
+> 勘误：`0x372a24..0x372b28` 的 `base+0x20014/1c/20/24`、`base+0x28014/1c/20/24`
+> 轮询写属于 `usch_set_pq_shp_max`(@`0x3729e0`) 与 `uopc_ram_get`(@`0x372aa8`) 的尾部，
+> 不是 `pp_usch_init`/`pp_uopc_init` 的初始化序列。
 | `0x36f0d0` | `pp_cla_init` @ `0x372c1c` | **仅写 `PP_CLA_CFG0(0x4048)=0x3812`、`PP_CLA_CFG1(0x404c)=0x4`** |
 
 `pp_cla_init` 叶子函数完整反汇编（`0x372bfc..0x372c28`）：

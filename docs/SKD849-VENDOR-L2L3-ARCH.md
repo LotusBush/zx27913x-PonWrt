@@ -189,3 +189,20 @@ CPU softirq 全在 cpu0（`cpu0 softirq=4311`，`cpu1=0`，单核绑定是刻意
 | L3 硬件会话 | `switch.ko` HFF：`sw_acl_hardfast_session_add`@`0x1838`、`sw_hardfastReg`@`0x2db0`、`tm_acl_l2_fast_init` | 在 L2 贯通后单独逐层认证 L3 硬件快转 |
 
 以上四层为同一 OEM 固定形式的闭合依赖链，不得只抽其中一层拼入上游 PP-trap 上下文；每层落地后按 `af0d1cd` 基线单变量实机认证（基础 L2/LuCI → 计数器命中 → CPU 占用 → 测速）。
+
+## 十一、OEM PP RED/DMA/CLA 与上游逐项差量（入口路由根因补证）
+
+SPA 已核实三方一致（F7610M `switch_spa_init`@`0xbbf8`、SKD849 `switch_spa_init`@`0x376ddc`、上游 `zx_switch_init` 均写 `0x14000/14004/14008 = 0xffffffff`），**SPA 不是差异点**。真正的入口路由差异在 PP RED/DMA/CLA 整组表项与控制寄存器：
+
+| 项 | 上游 `zx_pp_init` | SKD849 原厂 `pp_dma_init`/`pp_red_init`/`pp_cla_init` | 证据 |
+|---|---|---|---|
+| `PP_DMA_CFG3C` `0x1803c` | `0x00400040` | `0x00200020` | eth.c:675 / k0.bin `0x372398` |
+| RED 队列 `ram_id=0` 0x108 项 `P0` | `(512<<13)|32 = 0x00400020` | `0x80800400` | eth.c:565-572 / k0.bin `0x37261c,0x372630,0x372640` |
+| RED 队列 `ram_id=1` 0x100 项 | `P0=0xff803fff` 等 4-word | 原厂独立表项 | eth.c:573-580 / k0.bin `0x3726c8..` |
+| RED 端口 `ram_id=6` 9 项 `P0` | `(3072<<12)|64 = 0x00c00040` | `0x80800400` | eth.c:581-588 / k0.bin `0x372654..0x372690` |
+| `PP_RED_CMD` `0x0c004` | `0x0000001e` | `0x00000008` | eth.c:590 / k0.bin `0x3726a4` |
+| `PP_CLA_CFG0` `0x4048` | `0x00037892` | `0x00003812` | eth.c:593 / k0.bin `0x372c2c` |
+| `PP_CLA_CFG1` `0x404c` | `0x00000002` | `0x00000004` | eth.c:594 / k0.bin `0x372c38` |
+| `PP_CLA_CFG2/EN/OTH_IDX/OUTSPACE/OMCI_Q/MTU_UP` | 上游写 | OEM 全内核 0 次 | 全 `k0.bin` 扫描 |
+
+**结论**：上游按同一硬件结构（`PP_RED_CMD=(ram_id<<22)|q` + 3-word `P0..P3`）重写了 RED 描述符表，但**表项内容、DMA 配置、CLA 模式与原厂固定形式整组不同**。RED 表决定入口帧的归属/队列/是否陷进 PP，因此只换 BRG 核心或隔离掩码不可能把 UNI↔UNI 帧留在硬件；任何有效修复必须是「PP RED/DMA/CLA 固定形式 + BRG 核心/FDB/VLAN + IDM/Wi-Fi 交接」作为完整闭合子系统的整体替换，保持 `af0d1cd` 为可回滚基线，逐层实机认证。

@@ -160,3 +160,32 @@ PP CLA 与 IDM 完全空闲，桥接帧全部经 `SMAC0` CPU 口转发（cpu0 �
 - 配合 `zx_switch_brg_sync_work` 按 Linux bridge 成员动态生成 `SW_BRG_ISOLATE(0..9)` egress mask（同桥物理口开放硬件 L2，异桥/WAN 保持仅到 port0）。
 - 这是「OEM 固定形式 BRG 核心 + 隔离策略」作为一个自洽子系统的整体替换，不是把 OEM 单值拼入上游 BRG 上下文；`PP_CLA_CFG0/CFG1/CFG2` 等仍为上游 `0x7812/0x2/0x7fff479e`。
 - 编译通过，镜像 sha `1005c43e3ddb19f3609d525081c6309673df6a55f0d7e4e57714ea8ccbb20a04`，归档 `.../2026-12-29-16-37-44-oem-brg-candidate/`，调试机 `D:\tftp32\ponwrt-skd849-oem-brg-candidate.bin`；**未实机认证，不称成功**，基线 `ceec5ec1` 未覆盖。
+
+## 十、OEM BRG 核心整体候选实测否定与架构缺口（2026-12-29 16:50）
+
+### 10.1 实机只读计数器（`bf3c98e` 候选，sha `1005c43e…`）
+```
+enabled:1 hw_cla_active:0 pp_cla_cfg0=0x00007812
+cla_up_cnt: fwd=0 trap=199  cla_dn_cnt: fwd=0 trap=0
+pp_fwd_cnt: red_fwd=0 red_drop=967 dopc_in=0 qmg_dn_hw=0 usch_out=0 uopc_tx=0
+sw_sqmg_cnt: succ=1294011 smac0_tx=12405 smac0_rx=3258
+flows_active:0 added:0 failed:0 hw_bytes_total:0
+idm_ready:1 up_wifi_flows:0 idm_rx/idm_tx: pkts=0
+wifi_slots: [0] name=phy0-ap0 ifindex=8 port=0x10 indr_bound=1 hook=1
+```
+CPU softirq 全在 cpu0（`cpu0 softirq=4311`，`cpu1=0`，单核绑定是刻意设计）；`/proc/net/dev` 显示 `lan2 ↔ phy1-ap0` 已跑 2.2GB，全部经 Linux 桥 + SMAC0 CPU 口。用户实测桥接测速下 780 / 上 580、cpu0 吃满，与 `6708289`（仅掩码）完全一致。两次候选（`6708289` 掩码、`bf3c98e` 掩码+OEM BRG 核心 7 项）均被实机否定，已回退到 `af0d1cd`（commit `b8d1b3a`）。
+
+### 10.2 架构根因（有证据，不再局部试错）
+1. 上游 `zx279131_eth.c` 的入口路径把 UNI 帧全部送进 PP/RED DMA（`cla_up_cnt trap=199`、`red_drop=967`、`smac0_rx=3258`），交由 Linux 网桥/CPU 转发；`zx_switch_init` 注释原文明确 `Isolate physical ports 1..4 from each other so all L2 switching goes through Linux bridge/netdev`。因此只改 `SW_BRG_ISOLATE` 或 BRG 核心寄存器，都无法把 UNI↔UNI / Wi-Fi↔UNI 帧从 CPU 口移走。
+2. 上游 PP CLA 18-word 流表只在 `out_port==7`(PON) 的 UP 分支或 `in_port==0x20`(PON_IN) 的 DN 分支创建；所有非 PON 流（UNI↔UNI、Wi-Fi↔UNI）一律 `-EOPNOTSUPP`，所以无光纤时 `added=0`、`flows_active=0`。
+3. Wi-Fi 在 OpenWrt 中走标准 `mt7915e`/mac80211 netdev（`phy0-ap0`/`phy1-ap0`）与 Linux 桥；`wifi_slots` 虽然绑定了 hook，但 `idm_rx/idm_tx` 为 0，IDM 硬件环未进入实际数据通路。
+
+### 10.3 闭合 OEM 路线所需子系统（按依赖顺序，整体逐层认证）
+| 层 | OEM 证据 | 必须移植/对齐的内容 |
+|---|---|---|
+| 入口路由 | `switch_spa_init`@`0x376ddc`、`switch_smac_init`@`0x374d04`、`switch_sqmg_init`@`0x378480` | SPA CPU 端口内存 + per-port proto 表 + SQMG/SMAC 入口分类，使同桥 UNI 帧查 BRG FDB 硬件转发而非全部陷进 PP port0 |
+| BRG 核心 + 表项 | `switch_brg_init`@`0x378158`/`0xcbe0`、`brg_ram_set`@`0x376f94`/`0xbd78`、`switch_add_mac`@`0x377368`/`0xc1d8`、`switch_add_port_to_vlan`@`0x377bb4`/`0xc800` | 17 项核心寄存器 + `brg_ram_set` FDB(`ram_id=0..3`) / VLAN(`ram_id=8`) 编程并挂钩 Linux bridge FDB/端口成员 |
+| IDM/Wi-Fi 交接 | `switch_idm_init`@`0x376620`/`0xb2a8`、`idmfdb.ko`、`wifi_fwd_Tx/Rx`@`0x3762ac`/`0x376470` | IDM TX/RX 硬件环 + mt76/IDM ESSID 映射交接，替代当前纯 software bridge 的 Wi-Fi 数据通路 |
+| L3 硬件会话 | `switch.ko` HFF：`sw_acl_hardfast_session_add`@`0x1838`、`sw_hardfastReg`@`0x2db0`、`tm_acl_l2_fast_init` | 在 L2 贯通后单独逐层认证 L3 硬件快转 |
+
+以上四层为同一 OEM 固定形式的闭合依赖链，不得只抽其中一层拼入上游 PP-trap 上下文；每层落地后按 `af0d1cd` 基线单变量实机认证（基础 L2/LuCI → 计数器命中 → CPU 占用 → 测速）。

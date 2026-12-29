@@ -52,7 +52,10 @@
 
 **结论**：在现有证据下，两套 PP 流程**不可拼接**。要启用原厂 `CFG0=0x3812` 或原厂 Switch L2 策略，必须整套移植原厂 PP/Switch 初始化与表编程，并在 `af0d1cd` 可用基线上单变量实机认证；不得再单向搬寄存器值。
 
-## 四、仍开放的证据缺口
-- 上游 `immortalwrt-wen` PP 具体反编译自哪一款机型/固件版本（需查其提交史或仓库内文档，不得推测）。
+## 四、证据缺口与溯源闭环
+- **已闭环**：上游 PP 来源经 GitHub API 核实为 `lionderful/immortalwrt-wen` commit
+  `84c1e8f3b4`（2026-12-14 `zx279131/zx279132: add ZTE F7610U/F7610M0 and
+  G7615/HX5-FM1Pro targets, xPON, WOE Wi-Fi offload, ...`）。ZX279131 对应机型是
+  **ZTE F7610U / F7610M0**，**不是 SKD849**；因此两套反编译结果不默认兼容有直接来源证据。
 - 原厂 stock 固件实际用什么路径完成 UNI↔UNI / Wi-Fi↔LAN 转发（`switch_brg_init` + `fast_add_l2entry`/`fast_add_l3v4entry` + `idm_T/X_fwd_*`/`wifi_fwd_Tx/Rx` 的完整交接，尚未逐层反编译完毕）。
 - 原厂 `0x3812` 模式下硬件 CLA RAM 的实际组织与端口编号（原厂内核无软件写表代码，可能全部由 boot 阶段/固定映射决定）。

@@ -46,7 +46,7 @@
 #define PP_CLA_TCP_CTRL		0x4088
 #define PP_CLA_TTL_CFG		0x4088	/* [9:4]=tcp_mask, [3:2]=tcp_ctrl_act, [1:0]=ttl_over_act */
 #define PP_CLA_EN		0x408c
-#define PP_CLA_OTH_IDX		0x408c	/* [1:0]=oth_l3_pkt_act: 0=fwd, 1=trap, 2=drop */
+#define PP_CLA_OTH_IDX		0x408c	/* alias of PP_CLA_EN; ZWRT 450 writes 1 */
 #define PP_CLA_HASH_POLY1	0x40e4
 #define PP_CLA_OMCI_Q		0x4134
 #define PP_CLA_OUTSPACE		0x4174	/* 0=internal SRAM only */

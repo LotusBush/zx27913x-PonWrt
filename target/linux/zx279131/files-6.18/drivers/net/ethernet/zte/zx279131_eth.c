@@ -215,7 +215,6 @@ static void zx_smac_config_speed(struct zx_eth *eth, int p, int speed, int duple
 {
 	u32 base = SW_SMAC_PORT(p);
 	u32 cfg = sw_r(eth, base);
-	u32 old_full = cfg & BIT(13);
 
 	if (speed == 2) {
 		/* 1000M */
@@ -232,12 +231,11 @@ static void zx_smac_config_speed(struct zx_eth *eth, int p, int speed, int duple
 	else
 		cfg &= ~BIT(13);
 
-	sw_w(eth, base, cfg);
-	if ((cfg & BIT(13)) != old_full) {
-		zx_smac_reset(eth, BIT(p));
-		zx_smac_init_port(eth, p, cfg);
-	}
-	sw_w(eth, base, sw_r(eth, base) | 0x3);
+	/* Port was already reset and ACK-handshaked in zx_switch_init().
+	 * Re-asserting SW_MAC_RST on every duplex toggle re-trains the PHY
+	 * and causes ~1s link up/down oscillation; only update speed/duplex bits.
+	 */
+	sw_w(eth, base, cfg | 0x3);
 }
 
 static int zx_sqmg_set_ram(struct zx_eth *eth, u32 q, u32 type, u32 d0, u32 d1, u32 d2)
@@ -340,17 +338,21 @@ static void zx_switch_init(struct zx_eth *eth)
 	sw_w(eth, SW_BRG_CFG8, 0x00260000);
 
 	/*
-	 * Isolate physical ports 1..4 from each other so all L2 switching
-	 * goes through Linux bridge/netdev, allowing any port to serve as WAN.
-	 * Keep Port 0 (PP_DOPC) able to forward offloaded downstream frames to ports 1..4 and 8..9.
-	 * Restrict IDM Ports 8..9 to forward only to Port 0 (PP_CLA).
+	 * SW_BRG_ISOLATE(p): 1 = allowed destination port (OEM ZX279131 runtime
+	 * verified on SKD848 stock: 0x39e/39d/39b/397/38f/39f/31f/39f/39f).
+	 * Keep Port 0 (PP_DOPC/CPU) reachable for L3/management frames and allow
+	 * BRG hardware FDB auto-learning to forward UNI 1..4 <-> UNI and IDM 8..9
+	 * directly; upstream 0x001 forced every L2 frame through the CPU bridge.
 	 */
-	sw_w(eth, SW_BRG_ISOLATE(0), 0x31e);
-	for (i = 1; i <= ZX_NR_PORTS; i++)
-		sw_w(eth, SW_BRG_ISOLATE(i), 0x001);
-	sw_w(eth, SW_BRG_ISOLATE(7), 0x001);
-	sw_w(eth, SW_BRG_ISOLATE(8), 0x001);
-	sw_w(eth, SW_BRG_ISOLATE(9), 0x001);
+	{
+		static const u32 isolate_mask[10] = {
+			0x39e, 0x39d, 0x39b, 0x397, 0x38f,
+			0x39f, 0x39f, 0x31f, 0x39f, 0x39f
+		};
+
+		for (i = 0; i < 10; i++)
+			sw_w(eth, SW_BRG_ISOLATE(i), isolate_mask[i]);
+	}
 
 	/* SDET & SADM (matches tm_switch_sdet_initial & tm_switch_sadm_initial) */
 	sw_w(eth, 0x04000, 0x3000000cU);
@@ -459,6 +461,7 @@ static void zx_phy_poll_work(struct work_struct *work)
 		int st, spd, dpx, key;
 
 		if (!zp || !netif_running(zp->ndev)) {
+			eth->phy_down_cnt[i] = 0;
 			if (eth->phy_state[i] != -1) {
 				eth->phy_state[i] = -1;
 				sw_w(eth, SW_SMAC_PORT(i),
@@ -477,6 +480,8 @@ static void zx_phy_poll_work(struct work_struct *work)
 		zx_mdio_read(eth->mii, eth->phy_addr[i], 0x19);
 		st = zx_mdio_read(eth->mii, eth->phy_addr[i], 0x1a);
 		if (st < 0 || !(st & 0x40)) {
+			if (++eth->phy_down_cnt[i] < 3)
+				continue;
 			if (eth->phy_state[i] != -1) {
 				eth->phy_state[i] = -1;
 				zp->speed = SPEED_UNKNOWN;
@@ -490,6 +495,7 @@ static void zx_phy_poll_work(struct work_struct *work)
 			}
 			continue;
 		}
+		eth->phy_down_cnt[i] = 0;
 
 		key = st & 0x380;
 		if (key != eth->phy_state[i]) {

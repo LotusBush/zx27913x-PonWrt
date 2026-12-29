@@ -306,6 +306,7 @@ struct zx_eth {
 
 	int phy_addr[ZX_NR_PORTS];
 	int phy_state[ZX_NR_PORTS];
+	int phy_down_cnt[ZX_NR_PORTS];
 	u32 smac_cfg[ZX_NR_PORTS];
 
 	spinlock_t tx_lock;

@@ -945,6 +945,7 @@ static int zx_pp_program_cla_tables(struct zx_eth *eth)
 		return ret;
 
 	memset(row, 0, sizeof(row));
+	row[4] = 0x00040000U;
 	for (k = 0; k < 16; k++) {
 		ret = zx_pp_cla_write(eth, 0, k, row, 18);
 		if (ret)
@@ -1003,63 +1004,52 @@ static int zx_pp_set_extra_index_active(struct zx_eth *eth, bool active)
 static void zx_pp_sync_cla_mode_locked(struct zx_pp_offload *offload)
 {
 	struct zx_eth *eth = offload->eth;
-	u32 buf[18];
-	int i;
+	u32 tcp_mask = offload->orig_ttl_cfg & 0x03f0U;
+	u32 ttl_cfg;
+	u32 cfg0;
+
+	if (!tcp_mask)
+		tcp_mask = 0x0070U;
+	ttl_cfg = (offload->orig_ttl_cfg & ~0x03ffU) | tcp_mask | 0x5U;
+
+	pp_w(eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
 
 	if (!offload->enabled || offload->flows_active == 0) {
 		if (offload->hw_cla_active) {
-			memset(buf, 0, sizeof(buf));
-			for (i = 0; i < 16; i++)
-				zx_pp_cla_write(eth, 0, i, buf, 18);
+			zx_pp_set_extra_index_active(eth, false);
 			pp_w(eth, PP_CLA_CFG2, offload->orig_cla_cfg2);
-			pp_w(eth, PP_CLA_TTL_CFG, offload->orig_ttl_cfg);
 			offload->hw_cla_active = false;
 		}
-		pp_w(eth, PP_CLA_OUTSPACE, 0U);
-		pp_w(eth, PP_CLA_EN, 1U);
+		pp_w(eth, PP_CLA_TTL_CFG, ttl_cfg);
+		pp_w(eth, 0x04094U, 1U);
+		pp_w(eth, PP_CLA_OUTSPACE, 3U);
+		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
+		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
 		pp_w(eth, PP_CLA_CFG0, offload->orig_cla_cfg0);
+		sw_w(eth, 0x00230, 0x800U);
 		return;
 	}
 
 	if (!offload->hw_cla_active) {
-		u32 u1 = ((offload->orig_ttl_cfg & 0x3f0U) ?
-			  (offload->orig_ttl_cfg & 0x3f0U) : 0x75U) | 5U;
-		u32 c = 0, d = 0x100U, e = 0x20000U, f = 0x3000000U;
-
-		for (i = 0; i < 16; i++) {
-			memset(buf, 0, sizeof(buf));
-			if (i <= 13) {
-				buf[0] = d | f | c | e;
-				buf[1] = (d + 0x400U) | (c + 4U) |
-					 (f + 0x4000000U) | (e + 0x40000U);
-				buf[2] = buf[0] | 0x80808080U;
-				buf[3] = buf[1] | 0x80808080U;
-				buf[4] = 0x140000U;
-				if (!((0x2001UL >> i) & 1)) {
-					buf[4] = 0x1400f0U;
-					if (i == 0xb)
-						buf[4] = 0x1400f3U;
-				}
-			} else {
-				buf[4] = 0x40000U;
-			}
-			if (zx_pp_cla_write(eth, 0, i, buf, 18))
-				break;
-			c += 8U;
-			d += 0x800U;
-			e += 0x80000U;
-			f += 0x8000000U;
-		}
+		zx_pp_set_extra_index_active(eth, true);
 		pp_w(eth, PP_CLA_CFG2, 0x7fff479eU);
-		pp_w(eth, PP_CLA_TTL_CFG, u1);
-		pp_w(eth, PP_CLA_EN, 1U);
-		pp_w(eth, PP_CLA_OUTSPACE, 0U);
+		pp_w(eth, PP_CLA_TTL_CFG, ttl_cfg);
+		pp_w(eth, 0x04094U, 1U);
+		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
+		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
+		pp_w(eth, PP_CLA_OUTSPACE, 3U);
+		sw_w(eth, 0x00230, 0U);
 		offload->hw_cla_active = true;
 	}
+
+	cfg0 = offload->orig_cla_cfg0;
+	cfg0 &= ~(BIT(15) | BIT(7) | BIT(3) | BIT(1) | BIT(0));
+	cfg0 |= BIT(17) | BIT(16) | BIT(13) | BIT(12) | BIT(11) | (1U << 4);
 	if (offload->dn_flows_active > 0)
-		pp_w(eth, PP_CLA_CFG0, (offload->orig_cla_cfg0 & 0xffff3ff6U) | 0x33810U);
+		cfg0 &= ~BIT(14);
 	else
-		pp_w(eth, PP_CLA_CFG0, (offload->orig_cla_cfg0 & 0xffff7ff6U) | 0x37810U);
+		cfg0 |= BIT(14);
+	pp_w(eth, PP_CLA_CFG0, cfg0);
 }
 
 static struct zx_pp_flow_entry *
@@ -1728,10 +1718,14 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 		tcont_idx = 0;
 	} else if ((in_port < 4 || (in_port >= 0x10U && in_port <= 0x1fU)) &&
 		   (out_port < 4 || (out_port >= 0x10U && out_port <= 0x1fU))) {
-		/* ZWRT 450 verified single-bank CLA layout: all UNI<->UNI and
-		 * UNI<->Wi-Fi flows live in bank 0 (dir=UP, w[14] without bit23).
-		 * bit9..13 carries in_port, bit4..6/bit31/w[2][1:0] carries out_port,
-		 * and bit14..29 carries the IDM Wi-Fi destination when egress is Wi-Fi. */
+		/* Independent extension on upstream base (no activation-baseline changes):
+		 * UNI/Wi-Fi <-> UNI/Wi-Fi lives in bank 0 (dir=UP) — verified by counters:
+		 * UNI ingress never hits bank 1 (dir=DN), while bank 0 forwards.
+		 * Upstream field semantics reused:
+		 *   bit9..13 = ingress source id (UNI 0..3 / Wi-Fi 0x10|slot),
+		 *   queue_field (3-bit) = egress UNI port 0..3 (never PON USCH),
+		 *   gem_field = 0x20|wifi_slot for IDM RX egress (as in PON DN->Wi-Fi).
+		 */
 		is_uni_fwd = true;
 		dir = ZX_PP_DIR_UP;
 		gem_id = (out_port >= 0x10U) ? (0x20U | out_port) : 0U;
@@ -1868,7 +1862,7 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 		((new_sport_en ? (u32)new_sport : 0U) << 2);
 	w[16] = BIT(31) | (((u32)stat_idx & 0x7ffU) << 20) |
 		((new_dport_en ? (u32)new_dport : 0U) << 4) |
-		(is_uni_fwd ? 0x3U : (is_bridge ? 0x3U : (new_dport_en ? 0xfU : 0x7U)));
+		(is_bridge ? 0x3U : (new_dport_en ? 0xfU : 0x7U));
 	w[17] = 1U;
 
 	{
@@ -2951,11 +2945,13 @@ int zx279131_pp_offload_init(struct zx_eth *eth)
 	pp_w(eth, PP_CLA_OMCI_Q, 0xe0000000U);
 	pp_w(eth, PP_CLA_HASH_POLY, 0x0000e4e4U);
 	pp_w(eth, PP_CLA_HASH_POLY1, 0U);
+	pp_w(eth, PP_CLA_OUTSPACE, 3U);
 	pp_w(eth, PP_CLA_CACHE_SEL, 0U);
 	pp_w(eth, PP_CLA_FLOW_STA_CFG, 0x0000000fU);
 	pp_w(eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
-	pp_w(eth, PP_CLA_EN, 1U);
-	pp_w(eth, PP_CLA_OUTSPACE, 0U);
+	pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
+	pp_w(eth, 0x04094U, 1U);
+	pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
 
 	ret = zx_pp_program_cla_tables(eth);
 	if (ret)

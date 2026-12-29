@@ -194,6 +194,14 @@ start() {
 			return 1
 		}
 	fi
+
+	# built-in PON has no module params: apply UCI credentials via the same
+	# sysfs nodes used by the manual calibration / LuCI plugin.
+	xpon="/sys/devices/platform/soc/17000000.pon/net/pon0/xpon"
+	if [ -d "$xpon" ]; then
+		[ -n "$sn" ] && echo "$sn" > "$xpon/serial_number" 2>/dev/null
+		[ -n "$regid" ] && echo "$regid" > "$xpon/registration_id" 2>/dev/null
+	fi
 	load_omci
 	return 0
 }

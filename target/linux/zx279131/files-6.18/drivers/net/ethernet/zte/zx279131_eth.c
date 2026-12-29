@@ -340,14 +340,15 @@ static void zx_switch_init(struct zx_eth *eth)
 	/*
 	 * SW_BRG_ISOLATE(p): 1 = allowed destination port (OEM ZX279131 runtime
 	 * verified on SKD848 stock: 0x39e/39d/39b/397/38f/39f/31f/39f/39f).
-	 * Keep Port 0 (PP_DOPC/CPU) reachable for L3/management frames and allow
-	 * BRG hardware FDB auto-learning to forward UNI 1..4 <-> UNI and IDM 8..9
-	 * directly; upstream 0x001 forced every L2 frame through the CPU bridge.
+	 * Clear bit0 (Port 0 = PP_DOPC/CPU) from every UNI/IDM mask: BRG FDB
+	 * hardware forwards UNI 1..4 <-> UNI and IDM 8..9 directly without
+	 * copying the same frame to CPU where Linux bridge would forward it
+	 * again (double-forwarding / link re-training).
 	 */
 	{
 		static const u32 isolate_mask[10] = {
-			0x39e, 0x39d, 0x39b, 0x397, 0x38f,
-			0x39f, 0x39f, 0x31f, 0x39f, 0x39f
+			0x39e, 0x39c, 0x39a, 0x396, 0x38e,
+			0x39e, 0x39e, 0x31e, 0x39e, 0x39e
 		};
 
 		for (i = 0; i < 10; i++)

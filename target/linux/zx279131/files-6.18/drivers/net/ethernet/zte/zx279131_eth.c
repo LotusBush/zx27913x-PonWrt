@@ -15,6 +15,7 @@
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/netdevice.h>
+#include <linux/rtnetlink.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_mdio.h>
@@ -287,6 +288,81 @@ static void zx_hw_reset_and_clks(struct zx_eth *eth)
 	}
 }
 
+/* Vendor stock switch_brg_init does not isolate ports 0..6: the hardware
+ * Switch forwards L2 frames directly between ports in the same broadcast
+ * domain. Upstream globally isolated every physical/IDM port to Port 0
+ * (PP_CLA), forcing all L2 switching through Linux bridge/CPU.
+ * Program SW_BRG_ISOLATE (per-port egress port mask: bit q = port q allowed)
+ * according to current Linux bridge membership, so:
+ *   - ports in the same bridge (e.g. lan1/lan2/lan3 + Wi-Fi APs) forward
+ *     L2 frames in hardware with zero CPU involvement;
+ *   - a port used as WAN (no bridge master, or a different bridge) stays
+ *     isolated from LAN ports and only reaches Port 0 (PP/CPU).
+ * Wi-Fi APs attach to Switch through IDM ports 8/9. */
+static void zx_switch_brg_sync_work(struct work_struct *work)
+{
+	struct zx_eth *eth = container_of(to_delayed_work(work),
+					  struct zx_eth, brg_work);
+	struct net_device *wifi_ap[4];
+	struct net_device *ndev;
+	const struct net_device *master[5];
+	u32 mask[10];
+	int i, j, nwifi = 0;
+
+	rtnl_lock();
+	for_each_netdev(&init_net, ndev) {
+		if (nwifi < ARRAY_SIZE(wifi_ap) &&
+		    !strncmp(ndev->name, "phy", 3) &&
+		    strstr(ndev->name, "-ap"))
+			wifi_ap[nwifi++] = ndev;
+	}
+	for (i = 0; i < ZX_NR_PORTS; i++)
+		master[i] = eth->ports[i] ? netdev_master_upper_dev_get(eth->ports[i]->ndev) : NULL;
+
+	/* Port 0 (PP/PON) can reach every LAN and IDM port (upstream 0x31e). */
+	mask[0] = 0x31eU;
+	mask[7] = 0x001U;
+	mask[8] = 0x001U;
+	mask[9] = 0x001U;
+
+	for (i = 0; i < ZX_NR_PORTS; i++) {
+		u32 m = BIT(0);
+		bool has_wifi = false;
+
+		if (master[i]) {
+			for (j = 0; j < ZX_NR_PORTS; j++) {
+				if (j != i && eth->ports[j] &&
+				    netdev_master_upper_dev_get(eth->ports[j]->ndev) == master[i])
+					m |= BIT(j);
+			}
+			for (j = 0; j < nwifi; j++) {
+				if (netdev_master_upper_dev_get(wifi_ap[j]) == master[i]) {
+					has_wifi = true;
+					break;
+				}
+			}
+		}
+		if (has_wifi)
+			m |= BIT(8) | BIT(9);
+		mask[i + 1] = m;
+		if (has_wifi) {
+			for (j = 1; j <= ZX_NR_PORTS; j++) {
+				if (mask[j] & BIT(i + 1)) {
+					mask[8] |= BIT(j);
+					mask[9] |= BIT(j);
+				}
+			}
+		}
+	}
+	rtnl_unlock();
+
+	for (i = 0; i <= 9; i++) {
+		if (sw_r(eth, SW_BRG_ISOLATE(i)) != mask[i])
+			sw_w(eth, SW_BRG_ISOLATE(i), mask[i]);
+	}
+	schedule_delayed_work(&eth->brg_work, 2 * HZ);
+}
+
 static void zx_switch_init(struct zx_eth *eth)
 {
 	u32 efuse_mode = 0;
@@ -341,18 +417,16 @@ static void zx_switch_init(struct zx_eth *eth)
 	sw_w(eth, SW_BRG_CFG1C, 0x00078001);
 	sw_w(eth, SW_BRG_CFG8, 0x00260000);
 
-	/*
-	 * Isolate physical ports 1..4 from each other so all L2 switching
-	 * goes through Linux bridge/netdev, allowing any port to serve as WAN.
-	 * Keep Port 0 (PP_DOPC) able to forward offloaded downstream frames to ports 1..4 and 8..9.
-	 * Restrict IDM Ports 8..9 to forward only to Port 0 (PP_CLA).
-	 */
-	sw_w(eth, SW_BRG_ISOLATE(0), 0x31e);
+	/* Safe initial per-port egress masks (all physical/IDM ports to PP port0
+	 * only). zx_switch_brg_sync_work() dynamically opens hardware L2
+	 * forwarding between ports that belong to the same Linux bridge, per
+	 * vendor switch_brg_init baseline (ports 0..6 unrestricted by default). */
+	sw_w(eth, SW_BRG_ISOLATE(0), 0x31eU);
 	for (i = 1; i <= ZX_NR_PORTS; i++)
-		sw_w(eth, SW_BRG_ISOLATE(i), 0x001);
-	sw_w(eth, SW_BRG_ISOLATE(7), 0x001);
-	sw_w(eth, SW_BRG_ISOLATE(8), 0x001);
-	sw_w(eth, SW_BRG_ISOLATE(9), 0x001);
+		sw_w(eth, SW_BRG_ISOLATE(i), 0x001U);
+	sw_w(eth, SW_BRG_ISOLATE(7), 0x001U);
+	sw_w(eth, SW_BRG_ISOLATE(8), 0x001U);
+	sw_w(eth, SW_BRG_ISOLATE(9), 0x001U);
 
 	/* SDET & SADM (matches tm_switch_sdet_initial & tm_switch_sadm_initial) */
 	sw_w(eth, 0x04000, 0x3000000cU);
@@ -1097,7 +1171,8 @@ static int zx_port_stop(struct net_device *ndev)
 	mutex_unlock(&eth->open_lock);
 
 	if (last_closed) {
-		cancel_delayed_work_sync(&eth->phy_work);
+		cancel_delayed_work_sync(&eth->brg_work);
+	cancel_delayed_work_sync(&eth->phy_work);
 		hrtimer_cancel(&eth->tx_timer);
 	}
 	return 0;
@@ -1713,6 +1788,7 @@ static int zx_eth_probe(struct platform_device *pdev)
 	mutex_init(&eth->mdio_lock);
 	mutex_init(&eth->open_lock);
 	INIT_DELAYED_WORK(&eth->phy_work, zx_phy_poll_work);
+	INIT_DELAYED_WORK(&eth->brg_work, zx_switch_brg_sync_work);
 	hrtimer_setup(&eth->tx_timer, zx_tx_timer_fn,
 		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 
@@ -1893,6 +1969,8 @@ static int zx_eth_probe(struct platform_device *pdev)
 		}
 		eth->ports[i] = zp;
 	}
+
+	schedule_delayed_work(&eth->brg_work, HZ);
 
 	mutex_lock(&zx_eth_pon_lock);
 	zx_eth_singleton = eth;

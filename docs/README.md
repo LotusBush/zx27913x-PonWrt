@@ -5,5 +5,5 @@
 | 文档 | 内容 |
 | :--- | :--- |
 | [SKD848.md](SKD848.md) | SKD848 硬件/分区/DTS/PON 驱动插件与校准/LED/Wi-Fi/硬件插件分析 |
-| [SKD849.md](SKD849.md) | SKD849 设备说明（并行 NAND / Denali 驱动、DTS/分区、构建与验证状态） |
+| [SKD849.md](SKD849.md) | SKD849 设备说明（MT7916 Wi-Fi 6E、并行 NAND / Denali、原厂分区、实机排查与验证记录） |
 | [SKD848-development-log.md](SKD848-development-log.md) | 开发记录、排查过程与踩坑总结 |

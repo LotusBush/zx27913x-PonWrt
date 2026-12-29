@@ -1025,55 +1025,19 @@ static int zx_pp_set_extra_index_active(struct zx_eth *eth, bool active)
 	return 0;
 }
 
+/* Vendor stock kernel 4.1.25+ (k0.bin @0x372c1c) writes ONLY
+ * PP_CLA_CFG0=0x3812 and PP_CLA_CFG1=0x4 once at init. A whole-image scan
+ * finds zero writes to CFG2(0x4050), TTL_CFG(0x4088), OTH_IDX(0x408c),
+ * 0x4094, 0x4098, OUTSPACE(0x4174), RW_CMD(0x4334), RW_DATA(0x433c).
+ * Upstream activates a different CLA mode on flow insertion by setting
+ * bit16/bit17 in CFG0 and programming OTH_IDX=0x372d (low bits = trap),
+ * OUTSPACE=3, CFG2=0x7fff479e, 0x4094=1, sw_w(0x230)=0 and 16 extra
+ * indirect ram0 entries. Under the vendor CFG0=0x3812 baseline those
+ * extra registers corrupt the hardware lookup path and loop packets back
+ * to the ingress UNI. Keep the vendor baseline static across flow changes. */
 static void zx_pp_sync_cla_mode_locked(struct zx_pp_offload *offload)
 {
-	struct zx_eth *eth = offload->eth;
-	u32 tcp_mask = offload->orig_ttl_cfg & 0x03f0U;
-	u32 ttl_cfg;
-	u32 cfg0;
-
-	if (!tcp_mask)
-		tcp_mask = 0x0070U;
-	ttl_cfg = (offload->orig_ttl_cfg & ~0x03ffU) | tcp_mask | 0x5U;
-
-	pp_w(eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
-
-	if (!offload->enabled || offload->flows_active == 0) {
-		if (offload->hw_cla_active) {
-			zx_pp_set_extra_index_active(eth, false);
-			pp_w(eth, PP_CLA_CFG2, offload->orig_cla_cfg2);
-			offload->hw_cla_active = false;
-		}
-		pp_w(eth, PP_CLA_TTL_CFG, ttl_cfg);
-		pp_w(eth, 0x04094U, 1U);
-		pp_w(eth, PP_CLA_OUTSPACE, 3U);
-		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
-		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
-		pp_w(eth, PP_CLA_CFG0, offload->orig_cla_cfg0);
-		sw_w(eth, 0x00230, 0x800U);
-		return;
-	}
-
-	if (!offload->hw_cla_active) {
-		zx_pp_set_extra_index_active(eth, true);
-		pp_w(eth, PP_CLA_CFG2, 0x7fff479eU);
-		pp_w(eth, PP_CLA_TTL_CFG, ttl_cfg);
-		pp_w(eth, 0x04094U, 1U);
-		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372dU);
-		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
-		pp_w(eth, PP_CLA_OUTSPACE, 3U);
-		sw_w(eth, 0x00230, 0U);
-		offload->hw_cla_active = true;
-	}
-
-	cfg0 = offload->orig_cla_cfg0;
-	cfg0 &= ~(BIT(15) | BIT(7) | BIT(3) | BIT(1) | BIT(0));
-	cfg0 |= BIT(17) | BIT(16) | BIT(13) | BIT(12) | BIT(11) | (1U << 4);
-	/* Vendor stock kernel 4.1.25+ keeps PP_CLA_CFG0 bit14=0 statically;
-	 * upstream toggled it on flow activation (0x7810), which mismatches
-	 * the vendor CLA bank/mode selection for UNI/Wi-Fi flows. */
-	cfg0 &= ~BIT(14);
-	pp_w(eth, PP_CLA_CFG0, cfg0);
+	pp_w(offload->eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
 }
 
 static struct zx_pp_flow_entry *

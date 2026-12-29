@@ -595,8 +595,7 @@ static void zx_pp_init(struct zx_eth *eth)
 	 * PP_CLA_CFG0=0x3812 (bit14=0), PP_CLA_CFG1=0x4, written once at init. */
 	pp_w(eth, PP_CLA_CFG0, 0x00003812U);
 	pp_w(eth, PP_CLA_CFG1, 0x4U);
-	pp_w(eth, PP_CLA_CFG2, 0x7fff479eU);
-	pp_w(eth, PP_CLA_EN, 0x1);
+	/* No CFG2/OTH_IDX writes: vendor stock never programs them (reset default). */
 	pp_w(eth, 0x04134, 0xe0000000U); /* Downstream OMCI -> CPU queue 7 (Ring 15) */
 	pp_w(eth, 0x04488, 0x7fff7fffU); /* Upstream MTU */
 

@@ -229,3 +229,42 @@ UNI/IDM 收帧 → FFE 软件表(dev_node, MAC+idr) 匹配
 ⇒ 要复刻硬件 L2，缺的是 **HFF 表项格式 + `hff_entry_use`/`csp_Hff_*` 的硬件写点**，
   不是 BRG 控制寄存器组，也不是 `ndo_fdb_add` 单独能解决的。
 ⇒ 下一步：在 `tm.ko` 里定位 `hff_entry_use`/`csp_Hff_*` 的实现与寄存器写点。
+
+## 12. 【再次更正】第二级配置者确实存在（SKD849 原厂在线实测，10:07）
+
+用户给出 SKD849 原厂系统 telnet（`192.168.1.1` admin / `SKYWA88F4F6D`，`su aDm8H%MdA`）。实测：
+
+**SKD849 原厂运行态 == SKD848 原厂运行态，逐字节相同**：
+```
+1c004=0x002083FF  1c008=0x003FFFFF  1c014=0x01000FFF  1c018=0x00000001
+1c050=0x0000000A  1c184=0x00000001  1c188=0x00211B00  1c1c0=0x000003FF
+1c1c4=0x00055555  1c2c0=0x3FF007FF  1c300=0x000007FF  1c304=0x00000000
+1c340=0x155557FF  1c344=0x00000000  1c380=0x00000001  1c63c=0x000AAAAA
+ISOLATE p0..9 = 39E 39D 39B 397 38F 39F 39F 31F 39F 39F
+```
+（SKD848 同批次实测除 `1c014` 这条 RAM 命令寄存器现值外全部一致。）
+
+与 SKD849 stock 内核 `switch_brg_init` 立即数的差：
+`1c004` +bit19、`1c008` `0x260000→0x3fffff`、`1c050` `0xfffffffa→0xa`、
+`1c304` `0x18→0`、`1c344` `0x18→0`、`1c380` `0x319→1`、`1c188` aging `300→622`。
+
+### 12.1 §3 的反证本身有漏洞，撤回其结论
+
+§3 我扫描的是 **`k0.bin`（内核镜像）**，而 SKD849/SKD848 原厂的交换栈是 **运行时加载的模块**
+（`/proc/modules`: `switch` 167407、`ffe` 145169(被 switch 使用)、`tm` 2045978、`bspdriver` 124193、
+`upload`/`download`/`upload_optimize`/`wan_bridge`/`iprt`/`netdriver`/`multicast`，Wi-Fi 为 `mt7916_ap`）。
+⇒ 模块代码不在 `k0.bin` 里，所以"每个 BRG 口只有一个写者"只证明了**内核侧**只有一个写者，**不能否定模块侧存在第二级配置者**。
+⇒ 两台独立设备收敛到同一组与 init 不同的运行态值 + aging 由 300 变 622 ⇒ **第二级配置者确实存在，位于 `switch.ko`/`tm.ko`（由配置驱动）**。
+
+### 12.2 权威目标值确定
+
+**SKD849 硬件 L2 的 BRG 目标态 = §12 的这组运行态值**（不是 §2 的 init 立即数）。
+这也再次说明 `bf3c98e` 失败的原因之一：它照搬 init 立即数，缺了模块侧的第二级配置。
+
+### 12.3 下一步（修正后的取证顺序）
+
+1. 在 `switch.ko`/`tm.ko` 里定位 `1c004 bit19`、`1c008`、`1c304`、`1c344`、`1c380`、aging 的**实际写者**
+   （入口应是 `zte_api_*` / `tm_switch_initial` / 配置下发路径）。
+2. `tm.ko` 定位 `hff_entry_use`/`csp_Hff_*` 硬件写点（§11 的 L2 落点）。
+3. SKD849 原厂在线可继续做**只读**动态取证（`/proc` 下 ffe 的 `l2_enable`/`l2_entry_cnt`/`l2_entry_list` 路径待定位，
+   上轮 `find /proc -maxdepth 2 -name 'l2_*'` 无命中 ⇒ 目录层级更深或命名不同）。

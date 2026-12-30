@@ -321,7 +321,7 @@ static void zx_switch_init(struct zx_eth *eth)
 	sw_w(eth, 0x14788, 0x10041505U);
 
 	/* BRG init (from U-Boot + plat.ko + tm.ko DOPC port 0 forward) */
-	sw_w(eth, SW_BRG_EN, 0x002083ff);
+	sw_w(eth, SW_BRG_EN, 0x002003ff);
 	sw_w(eth, SW_BRG_CFG340, 0x3d5ff7ff);
 	sw_w(eth, SW_BRG_CFG344, 0x0000001e);
 	sw_w(eth, SW_BRG_CFG380, 0x0000031f);
@@ -351,7 +351,7 @@ static void zx_switch_init(struct zx_eth *eth)
 	sw_w(eth, SW_BRG_CFG50, 0xffffffff);
 	sw_w(eth, SW_BRG_CFG14, 0x01000000);
 	sw_w(eth, SW_BRG_CFG1C, 0x00078001);
-	sw_w(eth, SW_BRG_CFG8, 0x003fffff);
+	sw_w(eth, SW_BRG_CFG8, 0x00260000);
 
 	/*
 	 * SW_BRG_ISOLATE(p): 1 = allowed destination port (OEM ZX279131 runtime

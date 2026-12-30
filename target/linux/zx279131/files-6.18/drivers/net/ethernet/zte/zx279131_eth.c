@@ -10,6 +10,8 @@
 #include <linux/etherdevice.h>
 #include <linux/ethtool.h>
 #include <linux/hrtimer.h>
+#include <linux/if_bridge.h>
+#include <linux/rtnetlink.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -25,6 +27,7 @@
 #include <linux/rcupdate.h>
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
+#include <net/switchdev.h>
 #include "zx279131_eth.h"
 #include "zx279131_pon.h"
 
@@ -815,6 +818,322 @@ static enum hrtimer_restart zx_tx_timer_fn(struct hrtimer *t)
 		return HRTIMER_RESTART;
 	}
 	return HRTIMER_NORESTART;
+}
+
+/* ZWRT-compatible SBRG hardware L2 bridge sync (ported from ZxWrt patch 450).
+ * When all enabled GE ports belong to one non-VLAN-filtering Linux bridge in
+ * forwarding state, program SBRG VLAN/egress/learn tables and clear 0x230
+ * so BRG switches UNI<->UNI frames in hardware without CPU involvement.
+ */
+#define ZX_SW_CPU_TRAP		0x800u
+#define ZX_SW_SBRG_PORT_CTRL	0x1c004u
+#define ZX_SW_SBRG_FLUSH_PORTS	(0x3ffu << 10)
+#define ZX_SW_SBRG_FLUSH	BIT(20)
+#define ZX_SW_SBRG_LEARN	0x1c1c0u
+#define ZX_SW_SBRG_EGRESS(bp)	(0x1c3c0u + 4u * (bp))
+#define ZX_SW_VLAN_VALID	BIT(0)
+#define ZX_SW_VLAN_ATTR_UNMOD	3u
+#define ZX_SW_VLAN_CPU_PORT	0
+#define ZX_SW_VLAN_GE_PORT(i)	((i) + 1)
+
+static int zx_sw_ind_wait(struct zx_eth *g)
+{
+	int i;
+
+	for (i = 0; i < 200; i++) {
+		if (sw_r(g, 0x1c018) & 1)
+			return 0;
+		usleep_range(5, 10);
+	}
+	return -ETIMEDOUT;
+}
+
+static int zx_sw_vlan_write(struct zx_eth *g, u32 vid, u32 member)
+{
+	int ret;
+
+	ret = zx_sw_ind_wait(g);
+	if (ret)
+		return ret;
+
+	sw_w(g, 0x1c014, 0x01000000u | vid);
+	usleep_range(30, 40);
+	sw_w(g, 0x1c024, 0);
+	sw_w(g, 0x1c020, 0);
+	sw_w(g, 0x1c01c, member);
+	wmb();
+	usleep_range(30, 40);
+	return zx_sw_ind_wait(g);
+}
+
+static u32 zx_sw_vlan_member_mask(u32 port_mask)
+{
+	u32 mask = ZX_SW_VLAN_VALID;
+
+	mask |= ZX_SW_VLAN_ATTR_UNMOD << (1 + 2 * ZX_SW_VLAN_CPU_PORT);
+	for (; port_mask; port_mask &= port_mask - 1) {
+		u32 p = __ffs(port_mask);
+
+		mask |= ZX_SW_VLAN_ATTR_UNMOD << (1 + 2 * ZX_SW_VLAN_GE_PORT(p));
+	}
+	return mask;
+}
+
+static int zx_sw_vlan_set_members(struct zx_eth *g, u32 member)
+{
+	u32 vid;
+	int ret;
+
+	for (vid = 0; vid < 4096; vid++) {
+		ret = zx_sw_vlan_write(g, vid, member);
+		if (ret)
+			return ret;
+	}
+	wmb();
+	return 0;
+}
+
+static void zx_sw_set_egress(struct zx_eth *g, u32 port_mask)
+{
+	int i, j;
+
+	for (i = 0; i < ZX_NR_PORTS; i++) {
+		u32 egress = 0;
+
+		if (!port_mask) {
+			egress = BIT(ZX_SW_VLAN_CPU_PORT);
+		} else if (port_mask & BIT(i)) {
+			for (j = 0; j < ZX_NR_PORTS; j++) {
+				if (j != i && (port_mask & BIT(j)))
+					egress |= BIT(ZX_SW_VLAN_GE_PORT(j));
+			}
+		}
+		sw_w(g, ZX_SW_SBRG_EGRESS(ZX_SW_VLAN_GE_PORT(i)), egress);
+	}
+}
+
+static void zx_sw_set_learn(struct zx_eth *g, u32 port_mask)
+{
+	sw_w(g, ZX_SW_SBRG_LEARN, port_mask ? port_mask << 1 : 0xffu);
+}
+
+static void zx_sw_flush_fdb(struct zx_eth *g)
+{
+	u32 val = sw_r(g, ZX_SW_SBRG_PORT_CTRL) &
+		  ~(ZX_SW_SBRG_FLUSH_PORTS | ZX_SW_SBRG_FLUSH);
+
+	sw_w(g, ZX_SW_SBRG_PORT_CTRL,
+	     val | ZX_SW_SBRG_FLUSH_PORTS | ZX_SW_SBRG_FLUSH);
+	usleep_range(1000, 2000);
+	sw_w(g, ZX_SW_SBRG_PORT_CTRL, val);
+}
+
+static bool zx_sw_port_flags_ok(struct net_device *dev)
+{
+	if (!br_port_flag_is_set(dev, BR_LEARNING) ||
+	    !br_port_flag_is_set(dev, BR_FLOOD) ||
+	    !br_port_flag_is_set(dev, BR_MCAST_FLOOD) ||
+	    !br_port_flag_is_set(dev, BR_BCAST_FLOOD))
+		return false;
+	if (br_port_flag_is_set(dev, BR_ISOLATED) ||
+	    br_port_flag_is_set(dev, BR_PORT_LOCKED) ||
+	    br_port_flag_is_set(dev, BR_HAIRPIN_MODE) ||
+	    br_port_flag_is_set(dev, BR_PROXYARP) ||
+	    br_port_flag_is_set(dev, BR_PROXYARP_WIFI) ||
+	    br_port_flag_is_set(dev, BR_MRP_AWARE) ||
+	    br_port_flag_is_set(dev, BR_PORT_MAB))
+		return false;
+	return true;
+}
+
+static bool zx_sw_is_port(const struct zx_eth *g, const struct net_device *dev)
+{
+	int i;
+
+	for (i = 0; i < ZX_NR_PORTS; i++) {
+		if (g->ports[i] && g->ports[i]->ndev == dev)
+			return true;
+	}
+	return false;
+}
+
+static void zx_sw_l2_work(struct work_struct *work)
+{
+	struct zx_eth *g = container_of(work, struct zx_eth, l2_work.work);
+	struct net_device *br = NULL;
+	u32 port_mask = 0, member = 0;
+	bool ok = true;
+	int i, ret;
+
+	rtnl_lock();
+	for (i = 0; i < ZX_NR_PORTS; i++) {
+		struct zx_port *zp = g->ports[i];
+		struct net_device *dev, *master;
+
+		if (!g->port_enabled[i] || !zp)
+			continue;
+		dev = zp->ndev;
+		if (!netif_running(dev) || !netif_carrier_ok(dev))
+			continue;
+		if (!netif_is_bridge_port(dev)) {
+			ok = false;
+			break;
+		}
+		master = netdev_master_upper_dev_get(dev);
+		if (!master || !netif_is_bridge_master(master) ||
+		    (br && master != br) || br_vlan_enabled(master) ||
+		    br_port_get_stp_state(dev) != BR_STATE_FORWARDING ||
+		    !zx_sw_port_flags_ok(dev)) {
+			ok = false;
+			break;
+		}
+		br = master;
+		port_mask |= BIT(i);
+	}
+	rtnl_unlock();
+
+	if (ok && hweight32(port_mask) >= 2)
+		member = zx_sw_vlan_member_mask(port_mask);
+
+	mutex_lock(&g->l2_lock);
+	if (!member) {
+		if (g->l2_enabled) {
+			sw_w(g, 0x230, ZX_SW_CPU_TRAP);
+			sw_w(g, ZX_SW_SBRG_LEARN, 0);
+			wmb();
+			zx_sw_set_egress(g, 0);
+			zx_sw_set_learn(g, 0);
+			zx_sw_flush_fdb(g);
+			wmb();
+			g->l2_enabled = false;
+			g->l2_ports = 0;
+		}
+		mutex_unlock(&g->l2_lock);
+		return;
+	}
+	if (g->l2_enabled && g->l2_ports == port_mask) {
+		mutex_unlock(&g->l2_lock);
+		return;
+	}
+
+	sw_w(g, 0x230, ZX_SW_CPU_TRAP);
+	sw_w(g, ZX_SW_SBRG_LEARN, 0);
+	wmb();
+	if (g->l2_mask != member) {
+		ret = zx_sw_vlan_set_members(g, member);
+		if (ret) {
+			dev_warn_ratelimited(g->dev,
+				"L2 switch VLAN table update failed: %d\n", ret);
+			zx_sw_set_egress(g, 0);
+			zx_sw_set_learn(g, 0);
+			g->l2_mask = 0;
+			g->l2_ports = 0;
+			g->l2_enabled = false;
+			mutex_unlock(&g->l2_lock);
+			return;
+		}
+		g->l2_mask = member;
+	}
+	zx_sw_set_egress(g, port_mask);
+	zx_sw_set_learn(g, port_mask);
+	zx_sw_flush_fdb(g);
+	wmb();
+	sw_w(g, 0x230, 0);
+	wmb();
+	g->l2_ports = port_mask;
+	g->l2_enabled = true;
+	mutex_unlock(&g->l2_lock);
+}
+
+static void zx_sw_l2_schedule(struct zx_eth *g)
+{
+	schedule_delayed_work(&g->l2_work, msecs_to_jiffies(50));
+}
+
+static int zx_sw_l2_netdev_event(struct notifier_block *nb,
+				 unsigned long event, void *ptr)
+{
+	struct zx_eth *g = container_of(nb, struct zx_eth, l2_nb);
+	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+
+	switch (event) {
+	case NETDEV_CHANGEUPPER:
+	case NETDEV_CHANGE:
+	case NETDEV_UP:
+	case NETDEV_DOWN:
+	case NETDEV_UNREGISTER:
+		break;
+	default:
+		return NOTIFY_DONE;
+	}
+	if (zx_sw_is_port(g, dev) || netif_is_bridge_master(dev))
+		zx_sw_l2_schedule(g);
+	return NOTIFY_DONE;
+}
+
+static int zx_sw_l2_switchdev_event(struct notifier_block *nb,
+				    unsigned long event, void *ptr)
+{
+	struct zx_eth *g = container_of(nb, struct zx_eth, l2_switchdev_nb);
+	struct net_device *dev;
+
+	if (event != SWITCHDEV_PORT_ATTR_SET)
+		return NOTIFY_DONE;
+	dev = switchdev_notifier_info_to_dev(ptr);
+	if (zx_sw_is_port(g, dev) || netif_is_bridge_master(dev))
+		zx_sw_l2_schedule(g);
+	return NOTIFY_DONE;
+}
+
+static void zx_sw_l2_setup(struct zx_eth *g)
+{
+	mutex_init(&g->l2_lock);
+	INIT_DELAYED_WORK(&g->l2_work, zx_sw_l2_work);
+	g->l2_nb.notifier_call = zx_sw_l2_netdev_event;
+	g->l2_switchdev_nb.notifier_call = zx_sw_l2_switchdev_event;
+}
+
+static void zx_sw_l2_start(struct zx_eth *g)
+{
+	int ret;
+
+	ret = register_netdevice_notifier(&g->l2_nb);
+	if (ret) {
+		dev_warn(g->dev, "L2 switch netdev notifications unavailable: %d\n", ret);
+		return;
+	}
+	g->l2_netdev_registered = true;
+	ret = register_switchdev_blocking_notifier(&g->l2_switchdev_nb);
+	if (ret)
+		dev_warn(g->dev, "L2 switch switchdev notifications unavailable: %d\n", ret);
+	else
+		g->l2_switchdev_registered = true;
+	zx_sw_l2_schedule(g);
+}
+
+static void zx_sw_l2_exit(struct zx_eth *g)
+{
+	if (g->l2_switchdev_registered) {
+		unregister_switchdev_blocking_notifier(&g->l2_switchdev_nb);
+		g->l2_switchdev_registered = false;
+	}
+	if (g->l2_netdev_registered) {
+		unregister_netdevice_notifier(&g->l2_nb);
+		g->l2_netdev_registered = false;
+	}
+	cancel_delayed_work_sync(&g->l2_work);
+	mutex_lock(&g->l2_lock);
+	sw_w(g, 0x230, ZX_SW_CPU_TRAP);
+	sw_w(g, ZX_SW_SBRG_LEARN, 0);
+	wmb();
+	zx_sw_set_egress(g, 0);
+	zx_sw_set_learn(g, 0);
+	zx_sw_flush_fdb(g);
+	wmb();
+	g->l2_enabled = false;
+	g->l2_mask = 0;
+	g->l2_ports = 0;
+	mutex_unlock(&g->l2_lock);
 }
 
 static int zx_pp_rx_queue(struct zx_eth *eth, int q, int budget)
@@ -1767,6 +2086,8 @@ static int zx_eth_probe(struct platform_device *pdev)
 	spin_lock_init(&eth->bmu_lock);
 	mutex_init(&eth->mdio_lock);
 	mutex_init(&eth->open_lock);
+	zx_sw_l2_setup(eth);
+	zx_sw_l2_start(eth);
 	INIT_DELAYED_WORK(&eth->phy_work, zx_phy_poll_work);
 	hrtimer_setup(&eth->tx_timer, zx_tx_timer_fn,
 		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
@@ -1947,6 +2268,7 @@ static int zx_eth_probe(struct platform_device *pdev)
 			goto err_unreg;
 		}
 		eth->ports[i] = zp;
+		eth->port_enabled[i] = true;
 	}
 
 	mutex_lock(&zx_eth_pon_lock);
@@ -1983,6 +2305,7 @@ static void zx_eth_remove(struct platform_device *pdev)
 		zx_eth_singleton = NULL;
 	mutex_unlock(&zx_eth_pon_lock);
 
+	zx_sw_l2_exit(eth);
 	cancel_delayed_work_sync(&eth->phy_work);
 	hrtimer_cancel(&eth->tx_timer);
 	for (i = 0; i < ZX_NR_PORTS; i++) {

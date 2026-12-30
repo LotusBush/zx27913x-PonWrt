@@ -304,6 +304,7 @@ struct zx_eth {
 	atomic64_t idm_tx_bytes;
 	atomic64_t idm_tx_drops;
 
+	bool port_enabled[ZX_NR_PORTS];
 	int phy_addr[ZX_NR_PORTS];
 	int phy_state[ZX_NR_PORTS];
 	int phy_down_cnt[ZX_NR_PORTS];
@@ -313,6 +314,17 @@ struct zx_eth {
 	spinlock_t bmu_lock;
 	struct mutex mdio_lock;
 	struct mutex open_lock;
+
+	/* ZWRT-compatible SBRG hardware L2 bridge sync */
+	struct mutex l2_lock;
+	struct delayed_work l2_work;
+	struct notifier_block l2_nb;
+	struct notifier_block l2_switchdev_nb;
+	bool l2_netdev_registered;
+	bool l2_switchdev_registered;
+	bool l2_enabled;
+	u32 l2_mask;
+	u32 l2_ports;
 
 	/* Read-only packet path tracing (debugfs pkt_trace) */
 	atomic64_t dbg_rx_port[10];

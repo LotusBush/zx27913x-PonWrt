@@ -426,3 +426,24 @@ sbrg_set_*(port,val)
   而 `1c004: 0x2003ff → 0x2083ff` 多出的是 **bit19**，落在 idx1 的 bits[19:10] 字段内 ⇒ 由 `tm_switch_brg_initial` 经该表写入，**不是内核 init 常量**。
 - 待办：idx10 起 ID 不连续（我按 28 步长解析到 idx9 后 id 归 0），需确认 `sbragRegTable` 实际条目数/是否存在分段，
   才能解出 `sbrg_set_irq_en_mask` 的 **idx=37**（预期 `reg=0x7014` → `SW+0x1c050`，与 §3.1 已证的 IRQ 掩码吻合，可作二次锚点）。
+
+## 18. `sbragRegTable` 条目数随构建变化（10:43）
+
+SKD848 `tm.ko` 的 `sbragRegTable`（file `0x114390`）原始字节确认：**只有 idx0–9 十条，idx10 起全零**。
+但同版本 `sbrg_set_irq_en_mask`@`0x20570` 请求 **idx=37** ⇒ 越界。
+
+结论（有依据）：
+- 该描述表**条目数不是跨设备恒定的**，属于随 SDK 版本/机型配置变化的部分；
+  因此 §17 解出的 idx0–9 只能代表 SKD848 这份构建，**不能当作 SKD849 的完整映射**。
+- 要拿到 SKD849 的 `sbragRegTable`（含 idx=37 → 预期 `reg=0x7014` = `SW+0x1c050`），
+  **必须解出 SKD849 自己的 `tm.ko`**（设备 `/kmodule/tm.ko` = 2,538,240 B；SKD848 版是 2,542,392 B，大小不同也印证版本差异）。
+- 这不违背"同一套框架"：框架/换算链一致（§17.1 已证），**表内容随构建不同**——正是你说的"动态参数"。
+
+### 18.1 SKD849 tm.ko 获取路径（自查，不再问）
+
+已排除：`mtd3-kernel0.bin` 的 initramfs 尾部仅 555,432 B，装不下 27MB 模块（§15.2）。
+待试：
+1. `mtd0-whole_flash.bin`（268,435,456 B）全盘内搜 `vmlinux`/gzip/cpio 段，找 rootfs 镜像（原厂 rootfs 可能在 kernel 分区的 FIT 另一 image 里，`d00dfeed@480`）。
+2. 解析 `mtd3` 的 **FIT 结构**（`d00dfeed@480`）列出全部 image —— 若有 `rootfs`/`ramdisk` image 直接取。
+3. JFFS2 分区 `mtd10-osgi` / `mtd9-phoneapp` 用 `jeffs2dump`/python 解析。
+4. 设备侧 `tftp put`（tftpd64 需允许写入；此前报 `Access violation`，可改试指定远名 `-r`）。

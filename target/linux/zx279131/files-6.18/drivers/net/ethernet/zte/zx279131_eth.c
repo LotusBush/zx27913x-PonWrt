@@ -2243,6 +2243,41 @@ void zx279131_eth_sw_write(u32 off, u32 val)
 }
 EXPORT_SYMBOL_GPL(zx279131_eth_sw_write);
 
+/*
+ * Wi-Fi -> switch-fabric handoff (OEM equivalent: exported wifi_fwd_Tx /
+ * wifi_fwd_Rx referenced by the vendor mt7916_ap.ko).
+ *
+ * OEM tm_switch/k0.bin wifi_fwd_Tx (file 0x3762ac) enqueues the skb into the
+ * IDM TX ring and kicks the hardware (idm_trigger_tx_irq @0x376254); it never
+ * touches BRG/PP registers.  zx279131_idm_xmit() already implements exactly
+ * that (map -> ring -> IDM_TX_DOORBELL -> reclaim timer), so this wrapper only
+ * exposes it to out-of-tree Wi-Fi drivers without leaking struct zx_eth.
+ *
+ * Returns 0 on success (skb consumed), negative on drop (skb consumed too),
+ * mirroring the OEM queue-full drop path.
+ */
+int zx279131_eth_idm_xmit(struct sk_buff *skb, u8 chan, u8 ssid)
+{
+	struct zx_eth *eth = READ_ONCE(zx_eth_singleton);
+
+	if (!eth || !skb)
+		return -EINVAL;
+	if (!eth->idm_ready)
+		return -ENETDOWN;
+
+	return zx279131_idm_xmit(eth, skb, chan, ssid);
+}
+EXPORT_SYMBOL_GPL(zx279131_eth_idm_xmit);
+
+/* Query whether the IDM handoff path is usable (OEM "Wi-Fi IDM: ready"). */
+int zx279131_eth_idm_ready(void)
+{
+	struct zx_eth *eth = READ_ONCE(zx_eth_singleton);
+
+	return eth && eth->idm_ready;
+}
+EXPORT_SYMBOL_GPL(zx279131_eth_idm_ready);
+
 static const struct of_device_id zx_eth_of_match[] = {
 	{ .compatible = "zte,zx279131-eth" },
 	{ }

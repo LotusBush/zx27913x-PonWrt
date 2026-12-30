@@ -643,3 +643,49 @@ tm_switch_reg_initial → tm_switch_sdet_initial → tm_switch_sipc_initial → 
 ```
 ⇒ 比记忆里"OEM 是 `tm_pp_initial` → `tm_switch_initial`"更细一层：BRG 在 **spa/sadm 之后、sqmg/ssch/smac 之前**。
 ⇒ 另有读侧 `sbrg_get_inport_vl_chk_en` / `sbrg_get_outport_vl_chk_en` 在初始化后被调用（回读校验）。
+
+
+## 24. 【根因确认】连线在 Wi-Fi 驱动里，不在寄存器（12:41）
+
+### 24.1 先记录一次重复错误
+
+2026-12-29 已证「只改 BRG 寄存器/ISOLATE 单变量到顶，L2 仍全 CPU」，今天 11:28 又做了一次同类实验
+（`8e6da3e` 改 `SW_BRG_CFG1C0 0xff→0x3ff`）。实测：
+```
+0x1c1c0 = 0x000003ff   ← 改动确实生效且未被覆盖
+0x1c2c0 = 0x3ffffcfe   （未动）
+3 秒计数：lan4 rx +169,888 / phy1-ap0 tx +169,903  → 仍 1:1
+cpu0 irq jiffies +1798/3s，cpu1 irq 0
+```
+⇒ **第三次证明寄存器路线无效**。规则已写进记忆：**不再在上游驱动上做寄存器/使能位类尝试**；
+  `0x1c1c0=0x3ff` 仅作为"与原厂一致的硬件状态"保留，不得当作 L2 修复尝试。
+
+### 24.2 我上一条猜的 `idm_X/T_fwd_mode` 也是错的（证据否定）
+
+`0x88ba60`/`0x88ba64` 的访问点**全部落在 setter/getter 自身**（`0x375194..0x375238`），
+且 `idm_X/T_fwd_check`、`_mode_set`、`_disable` 在 `0x360000..0x37a000` 内**零调用者**，
+模块侧除 `tm.ko: idm_stati` 外**无任何 `idm_*` 引用**
+⇒ 这些 mode 口在本构建里是**死旋钮**，不是"IDM 交 CPU 还是交矩阵"的开关。**假设作废。**
+
+### 24.3 真正的连线证据（决定性）
+
+```
+k0.bin 导出符号：R__ksymtab_wifi_fwd_Tx / wifi_fwd_Rx / wifi_fwd_cleanQ / wifi_fwd_TFlush / wifi_fwd_RFlush
+                 R__ksymtab_idm_skb_recv / idm_recv_cmpl / idm_stati / idm_*_fwd_*
+mt7916_ap.ko 未定义引用：wifi_fwd_Tx ×1, wifi_fwd_Rx ×1,
+                         idm_skb* ×4, idm_hook* ×4,
+                         switch_write, switch_tbl_to_fw, switch_parms_from_file,
+                         Switch_Mode, Switch_En_Proc, switch_ch ×4
+```
+⇒ **原厂 Wi-Fi 驱动（mt7916_ap.ko）自己调用 `wifi_fwd_Tx/Rx` 把帧交给 IDM 环**，
+  并带 `idm_hook`/`idm_skb` 交接机制与 `Switch_Mode`/`Switch_En_Proc` 开关。
+⇒ 我们用的是**主线 mt76（mt7915e/mt7916）**，没有这套 hook ⇒ Wi-Fi 帧从不进入交换矩阵。
+⇒ **这就是 L2/Wi-Fi 硬件加速无法靠寄存器实现的根本原因**，也解释了 2026-12-29 全部候选失败。
+
+### 24.4 重建任务因此被精确定义
+
+要让 Wi-Fi 吃上硬件加速，必须补的是**驱动间连线**，不是位：
+1. 在 `zx279131-eth` 侧导出 `wifi_fwd_Tx/Rx` 等价的交接接口（IDM TX 环入队 + `idm_trigger_tx_irq`，§9.1 已反编译出完整流程）；
+2. 在 mt76 侧加 hook：把已分类的 LAN 目的帧交给该接口（对应原厂 `idm_hook`/`idm_skb`）；
+3. 配 BRG 侧每端口 SA/DA 查表与未知单播/组播动作（§22 的具名清单，作为**配套**而非主角）；
+4. HFF/FFE 表项（§11）承接 L3。

@@ -324,3 +324,33 @@ return w1 | x
 ⇒ 硬件端口掩码的位序与逻辑端口号之间存在这个固定旋转；
   这解释了 OEM ISOLATE 运行态（`39E 39D 39B 397 38F 39F …`）为何"看着不像"直觉掩码，
   也说明 `tm_port_isolate_set` 里那句 `mvn w0, port` 之后必须先过 `change_portmask` 再落寄存器。
+
+## 15. 寄存器描述表结构 + SKD849 根文件系统位置（10:28）
+
+### 15.1 表查找与条目布局（`tmOnuGlbRegValidation`@`tm.ko:0x540f8`）
+
+线性遍历：`ldrh w1,[x4,x6]` 与索引比较；命中后校验：
+```
+[e+0]  u16  索引/寄存器 ID        （与 tmOnuRegWrite 的 w0 比较，如 37、3）
+[e+4]  u32  类型/方向            （1=读向, 2=写向；由 tmOnuRegWrite 传的 w3=2 校验）
+[e+8]  u32  基偏移
+[e+12] u32  值或掩码
+[e+16] u16  移位
+[e+18] u16  上限/端口数          （与 port 比较：b.cc → 越界拒绝）
+[e+20] u32  步长
+[e+24] u32  附加
+```
+`tmOnuRegWrite` 侧：`madd w20, port, [e+20], [e+8]` 算寄存器地址，`lsl w1, [e+12], [e+16]` 做字段放置。
+⇒ **一个索引 = 一个可编程字段（基址+步长+移位+上限）**，端口维度的差异由 `[e+20]` 步长承载。
+⇒ 这就是 OEM 的"动态参数"机制：`switch_brg_init` 只给内核侧固定形式，
+  `tm_switch_brg_initial` 通过这张表按端口/代际改写，得到 §12 的运行态。
+
+### 15.2 SKD849 根文件系统不在 mtd3（实测，纠正我上一条的含糊）
+
+- `k0.bin` 内 `__initramfs_start` @ file `0x753fb8`（=7684536），镜像总长 8,239,968
+  ⇒ 尾部仅 **555,432 B**，装不下 `/kmodule` 里 27MB 级的模块集；且该处 gzip 流 `gunzip` 产出 0 字节（是内核内嵌小 stub）。
+- `mtd3-kernel0.bin` FIT magic `d00dfeed` @ `480`。
+- `mtd10-osgi.bin` / `mtd9-phoneapp.bin` 首 4 字节 `8519 01e0` = **JFFS2**（0x1985 LE）；
+  `mtd4/mtd11/mtd14` 全 `ff`（空）。
+⇒ SKD849 的 `/kmodule` 应在别处（JFFS2 分区或另一 rootfs 挂载），需从 mtd0 全盘或设备侧定位；
+  但按 §15.1 的"固定代码同框架"原则，描述表结构用 SKD848 tm.ko 已解出，SKD849 侧只需**用在线寄存器实测值复核**（§12 已做，与 SKD848 逐字节一致）。

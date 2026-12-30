@@ -794,3 +794,63 @@ O __ksymtab_idmdev     ← 模块导出的注册接口
 - 真正要复现的原厂链路：**mt76 帧 → (hook) → IDM 环 → USCH/QMG → CLA 命中 → PON**，
   以及 L2 侧 **BRG FDB 直接转发**（不经过 CLA 流表）。
 - **不再在 `zx279131_eth.c` 上改寄存器/使能位**（已三次证伪）。
+
+---
+
+## 26. 2026-12-30 14:05–14:30：`CFG2C0` 改动实测复核 —— 对 Wi-Fi 路径在原理上无效
+
+### 26.1 改动确实生效（但**没解决问题**）
+
+```
+0x01c2c0 = 0x3ff007ff    ← commit a35b5b2 生效（连读两次一致，非暖机伪影）
+0x01c1c0 = 0x000003ff    0x01c004 = 0x002003ff
+0x01c340 = 0x3d5ff7ff    0x01c380 = 0x0000031f    0x01c300 = 0x000fffff
+ISOLATE p0..9 = 39e 39c 39a 396 38e 39e 39e 31e 39e 39e
+offload: hw_cla_active=0 flows_active=0 up_wifi_flows=0 wifi_slots 空
+         idm_ready=1  idm_rx pkts=0  idm_tx pkts=0
+```
+
+### 26.2 用户测的到底是哪条路径（数字对上了，此前我判错了）
+
+用户在 LuCI 截图看到的是 **LAN4 收 510.7 Mbps / 发 282.5 Mbps**，CPU0 96%。
+设备实测：
+
+```
+phy1-ap0 rx_pkts = 3,436,159   ≈  lan4 tx_pkts = 3,436,465
+phy1-ap0 tx_pkts = 6,125,370   ≈  lan4 rx_pkts = 6,125,194
+lan1 rx=2349 / tx=17335   lan2/lan3/pon0 全 0   br-lan rx=15496 / tx=4768
+bridge fdb show  → 空
+/proc/interrupts: mt7915e=280,398(20s +6401)  zx279131-pp=31,238  zx279131-idm=0
+```
+⇒ **这是 `lan4 ↔ phy1-ap0`（Wi-Fi）的 L2 桥接**，不是 LAN↔LAN。
+⇒ `zx279131-idm` 中断 0、`idm_rx` 0 ⇒ **Wi-Fi 帧全程走 CPU**（mt7915e 中断 20 秒涨 6401）。
+⇒ Wi-Fi 是 **IDM 端口 8/9**，`wifi_slots` 一直是空，**从不进 BRG 转发通道**。
+
+**结论：`a35b5b2`（`CFG2C0=0x3ff007ff`）对这条路径在原理上无效。**
+它是「与原厂一致的硬件状态」，**不得当作 L2 修复尝试或成果**。
+
+### 26.3 本轮又推翻了自己两条旧判断（必须记录，防重复）
+
+1. **`SW_SMAC_PORT(p)+0x718 / +0x780` 不是有效的端口计数器偏移**：
+   port1 读出来是 0，但 lan1 实际有 2349 rx / 17335 tx 包。该偏移是上游自己写的，
+   **没有 OEM 依据**。
+   ⇒ 12-29 那批「MIB port2 in 801384/out 530757、port3 in 4986363/out 2515146 →
+      L2 桥接 100% 在 BRG 硬件直转，不经 PP/CLA」的推论，**建立在不可靠的寄存器上，需复核**。
+   ⇒ 今后唯一口径：**`/sys/class/net/*/statistics` + `/proc/interrupts`**。
+
+2. **`b9c2880` 清 ISOLATE bit0（12-29 实机认证过"消除周期波动"）可能是错的方向**：
+   ISOLATE 与 OEM 的**唯一差异就是 bit0**（OEM p1..p9 全部含 bit0 = `39d/39b/397/38f/39f/39f/31f/39f/39f`）。
+   清掉 bit0 后未知 DA 帧**没有 CPU 兜底**。**待复核，不擅改。**
+
+### 26.4 当前唯一要做的三件事（第 3 次落到同一结论，说明它是真靶点）
+
+Wi-Fi ↔ LAN 的 L2 桥接 = `phy1-ap0` 帧 → CPU（mt7915e）→ Linux bridge → lan4，全程无硬件。
+缺的三件（与 §25 一致）：
+
+1. `zx_pp_wifi_ingress()` 的 `up_wifi_flows` 自锁闸门（第一行就 `return NF_ACCEPT`）；
+2. `zx_pp_flow_replace()` 的 UNI↔UNI `-EOPNOTSUPP` 分支；
+3. 主线 `mt7915e` 没有 `TC_SETUP_FT`，也没有 `wifi_fwd_Tx/Rx` hook
+   （原厂 `mt7916_ap.ko` 有：`wlan_xmit_idm_hook`@0x172cc0、`__ksymtab_idmdev`）。
+
+**只改 BRG 寄存器对 Wi-Fi 路径在原理上无效** —— Wi-Fi 是 IDM 口，不在 BRG 转发通道里。
+**不再做寄存器类尝试**（这是第 4 次得同一结论）。

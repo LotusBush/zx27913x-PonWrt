@@ -1020,7 +1020,12 @@ static void zx_pp_sync_cla_mode_locked(struct zx_pp_offload *offload)
 		pp_w(eth, PP_CLA_OUTSPACE, 3U);
 		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372cU);
 		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
-		pp_w(eth, PP_CLA_CFG0, offload->orig_cla_cfg0);
+		/* Keep CLA table lookup active for OEM L2 extra rules even with
+		 * no L3 offload flows; same enable mask as the active branch. */
+		cfg0 = offload->orig_cla_cfg0;
+		cfg0 &= ~(BIT(15) | BIT(7) | BIT(3) | BIT(1) | BIT(0));
+		cfg0 |= BIT(17) | BIT(16) | BIT(14) | BIT(13) | BIT(12) | BIT(11) | BIT(4);
+		pp_w(eth, PP_CLA_CFG0, cfg0);
 		sw_w(eth, 0x00230, 0x800U);
 		return;
 	}

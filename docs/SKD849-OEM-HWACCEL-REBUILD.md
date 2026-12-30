@@ -354,3 +354,30 @@ return w1 | x
   `mtd4/mtd11/mtd14` 全 `ff`（空）。
 ⇒ SKD849 的 `/kmodule` 应在别处（JFFS2 分区或另一 rootfs 挂载），需从 mtd0 全盘或设备侧定位；
   但按 §15.1 的"固定代码同框架"原则，描述表结构用 SKD848 tm.ko 已解出，SKD849 侧只需**用在线寄存器实测值复核**（§12 已做，与 SKD848 逐字节一致）。
+
+## 16. 描述表实例化（10:33，SKD848 tm.ko）
+
+寻址方式（`tmOnuGlbRegValidation`@`0x540f8` 头三条指令实证）：
+```
+mov  w6, #0x1c          ; 条目定长 28 字节
+umull x6, w0, w6        ; idx * 28
+add  x5, x4, x6         ; entry = base + idx*28      ← 直接寻址，非线性搜索
+ldrh w1,[x4,x6]; cmp w0,w1  ; [e+0] 必须 == idx（自校验/有效性）
+```
+
+`tm.ko` 内按该特征（28 字节步长 + u16 ID 递增）扫出 **10 张表**：
+`0x10fcb8`(22) `0x112948`(51) `0x112ef8`(40) `0x113d78`(20) `0x117660`(20)
+`0x117c40`(27) `0x117fa0`(46) `0x119aa0`(24) `0x119f18`(31) `0x11ab00`(91)
+
+同时含 `idx=3`(`sbrg_set_macaddr_age_en`) 与 `idx=37`(`sbrg_set_irq_en_mask`) 的候选表：
+
+| 表 @file | 条数 | idx3 | idx37 |
+|---|---|---|---|
+| `0x112948` | 51 | `type=3 base=0xa01a val=0x3f shift=1 max=0 stride=0` | `type=1 base=0xa060 val=0x1 shift=2` |
+| `0x117fa0` | 46 | `type=3 base=0x5020 val=0x7 shift=6 max=10 stride=0x2` | `type=3 base=0x5009 val=0x1 shift=7` |
+| `0x112ef8` | 40 | `type=3 base=0x110 val=0xffff max=8 stride=1` | `type=3 base=0x120 val=0xffffffff max=8 stride=1` |
+
+- `0x117fa0` 的 `idx3` 带 **`max=10`**，与 BRG 端口数（ISOLATE 有 10 项）吻合，形态上最像 `sbrg_*` 所用表。
+- **未证明**：`base` 字段（`0x5020` / `0x5009` / `0xa01a` / `0x110`）的编码含义（块号+偏移？移位后的字地址？），
+  以及 `type` 1/2/3 的确切语义。⇒ 不得据此改码；需从 `tmOnuRegWrite` 后续指令把 `base` 转成 MMIO 地址的那一步逆出来。
+- 已知锚点可用于反向校验：`0x1c050` = BRG 中断掩码（§3.1 指令级证明），故 `idx=37` 解出的 MMIO 必须等于 `SW+0x1c050`。

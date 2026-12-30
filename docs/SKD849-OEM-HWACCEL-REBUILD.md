@@ -447,3 +447,31 @@ SKD848 `tm.ko` 的 `sbragRegTable`（file `0x114390`）原始字节确认：**�
 2. 解析 `mtd3` 的 **FIT 结构**（`d00dfeed@480`）列出全部 image —— 若有 `rootfs`/`ramdisk` image 直接取。
 3. JFFS2 分区 `mtd10-osgi` / `mtd9-phoneapp` 用 `jeffs2dump`/python 解析。
 4. 设备侧 `tftp put`（tftpd64 需允许写入；此前报 `Access violation`，可改试指定远名 `-r`）。
+
+
+## 19. 更正 §18 + SKD849 rootfs 解包成功（10:45）
+
+### 19.1 SKD849 原厂 rootfs 在 mtd3 的 FIT 内，已完整解出
+
+- `mtd3-kernel0.bin` @480 = vendor FIT，totalsize 28,100,487。标准 `fdtdump`/`dtc` 不在，且该 FIT 是定制布局
+  （`off_struct=56 off_strings=28099908 size_struct=28099852`，手写解析在根节点后遇 `0x300` token 中止）⇒ **改用内嵌压缩签名扫描**：
+  `gzip` 命中 2 处 = **248**（内核，→ `k0.bin`）与 **3,805,908**（rootfs）。
+- 解 `3805908` 处 gzip → **68,831,232 B**，首 6 字节 `070701` = cpio newc ⇒ 完整 initramfs。
+- `cpio -idm` 解到 `/home/work/tmp/skd849-rootfs/`，`kmodule/*.ko` 全套 27 个，
+  与设备 `ls -la /kmodule` 逐字节对上：`tm.ko` 2,538,240、`switch.ko` 246,688、`ffe.ko` 185,064、
+  `bspdriver.ko` 184,264、`mt7916_ap.ko` 9,608,672、`upload.ko` 18,352、`download.ko` 28,680、
+  `upload_optimize.ko` 34,592、`wan_bridge.ko` 81,064、`iprt.ko` 26,336、`netdriver.ko` 43,800、`multicast.ko` 227,136。
+
+### 19.2 撤回 §18 的"条目数随构建变化"
+
+SKD849 `sbragRegTable`（`.data+0x4800`）与 SKD848（`.data+0x47e8`）**条目数都是 10、逐值完全相同**。
+⇒ `sbrg_set_irq_en_mask` 请求 idx=37 在**两份构建里都越界**，结合 `tmOnuGlbRegValidation` 的 `[e+0]==idx` 自校验，
+   该调用只会返回失败、不写寄存器 ⇒ **`sbrg_set_irq_en_mask` 是死代码**，不能当作 `0x1c050` 的配置来源。
+⇒ `0x1c050` 的写入者仍未定位（此前 §3.1 只证明了它的**读侧**语义 = BRG 中断掩码）。
+
+### 19.3 §17.3 的解码经 SKD849 复核成立（保留）
+
+用 SKD849 自己的表验证 OEM 运行态：
+- `SW+0x1c008` 运行态 `0x3fffff` = idx6(bits[9:0]=0x3ff) | idx7(bits[19:10]=0x3ff) | idx5(bit20) | idx8(bit21) ✓ 精确吻合。
+- `SW+0x1c004` 运行态 `0x2083ff` = bits[9:0]=0x3ff(idx0) + idx1 字段(bits[19:10]) 内 bit11/bit19 + **bit21 = idx3(`macaddr_age_en`) ✓**。
+⇒ 描述表换算链（`MMIO = SW + reg*4`、掩码/移位语义）经两台设备双向验证，机制可信。

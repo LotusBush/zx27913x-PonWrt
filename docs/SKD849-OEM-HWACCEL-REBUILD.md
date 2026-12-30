@@ -297,3 +297,30 @@ ISOLATE p0..9 = 39E 39D 39B 397 38F 39F 39F 31F 39F 39F
 ⇒ **这才是动态参数的定义层**：内核 `switch_brg_init` 只给固定形式，`tm.ko` 的 `tm_switch_brg_initial`
   用一组具名 `sbrg_*` 原语按端口/配置改写，得到 §12 的运行态。
 ⇒ 语义获取方式从"猜常量"变成"读具名原语的位操作"，可逐个证明。
+
+## 14. `sbrg_*` 原语的两个统一机制（10:17）
+
+### 14.1 全部经 `tmOnuRegWrite(idx, …)` 索引表下发
+
+- `sbrg_set_irq_en_mask`@`0x20570`：`w0=0x25(37), w1=port, w2=0, w4=1` → `bl 0x541e8 <tmOnuRegWrite>`
+- `sbrg_set_macaddr_age_en`@`0x20b30`：`w0=0x3(3), w1=val, w2=0, w4=1` → 同一函数
+- `sbrg_set_pt_transfer_en`@`0x205f8` / `sbrg_set_pt_smac_look_en`@`0x21580`：先校验 `port ≤ 9 && val ≤ 1`，
+  再查 `[x20]` 的**芯片代际号**（`cmp #0x6`，`≤6` 才走下发路径）后进入同一 `tmOnuRegWrite` 通路。
+
+⇒ 原语不直接写 MMIO，而是**用小整数索引查一张寄存器描述表**（索引 → 偏移/移位/掩码/值）。
+⇒ **这张表才是"动态参数定义"的载体**，也是 §12 运行态与 §2 init 立即数产生差异的机制。
+⇒ 下一步：在 `tm.ko` 里定位 `tmOnuRegWrite`@`0x541e8` 的表基址与条目结构，把索引 `37 / 3 / …` 解成寄存器。
+
+### 14.2 `sbrg_change_portmask`@`0x205e0` = 端口掩码循环左移 1
+
+```
+w2 = (x >> 0) & 1  << 7          # ubfiz w2, x, #7, #1
+w1 = (x >> 1) & 0x7f             # ubfx  x1, x, #1, #7
+w1 = w2 | w1
+x  = x & 0x300                   # 保留 bit8/bit9
+return w1 | x
+```
+即 **低 8 位循环左移 1 位，bit[9:8] 原样保留**。
+⇒ 硬件端口掩码的位序与逻辑端口号之间存在这个固定旋转；
+  这解释了 OEM ISOLATE 运行态（`39E 39D 39B 397 38F 39F …`）为何"看着不像"直觉掩码，
+  也说明 `tm_port_isolate_set` 里那句 `mvn w0, port` 之后必须先过 `change_portmask` 再落寄存器。

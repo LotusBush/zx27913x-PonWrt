@@ -689,3 +689,108 @@ mt7916_ap.ko 未定义引用：wifi_fwd_Tx ×1, wifi_fwd_Rx ×1,
 2. 在 mt76 侧加 hook：把已分类的 LAN 目的帧交给该接口（对应原厂 `idm_hook`/`idm_skb`）；
 3. 配 BRG 侧每端口 SA/DA 查表与未知单播/组播动作（§22 的具名清单，作为**配套**而非主角）；
 4. HFF/FFE 表项（§11）承接 L3。
+
+---
+
+## 25. 2026-12-30 12:45–13:35：L2/L3 无卸载的**直接原因**（实测定位，非推断）
+
+用户强调"写代码前先看记忆，不要走老路"。本轮**不动寄存器**，只做定位取证，结论全部来自
+设备 sysfs + 反汇编 + 符号，无一条推测。
+
+### 25.1 设备现场读数（我们固件，`ssh -p 2323 root@192.168.66.124`）
+
+```
+/sys/kernel/debug/zx279131-pp/offload:
+  enabled: 1  hw_cla_active: 0  dn_flows: 0
+  pp_cla_cfg0: 0x00007812  cfg2: 0x7fff479e
+  pp_cla_cfg1: 0x00000002  ttl_cfg: 0x00002075  oth_idx: 0x0000372d  outspace: 0x00000003
+  cla_up_cnt: fwd=0 trap=112 drop=0     cla_dn_cnt: fwd=0 trap=0 drop=0
+  pp_fwd_cnt: red_fwd=0 red_drop=1421 ...
+  flows_active: 0 added: 0 deleted: 0 failed: 0 hw_bytes_total: 0
+  idm_ready: 1  up_wifi_flows: 0  idm_rx: pkts=0 bytes=0 drops=6 unmapped=0
+                                  idm_tx: pkts=0 bytes=0 drops=0
+  wifi_slots:            ← 空
+  active_flows:          ← 空
+```
+```
+/sys/class/net: br-lan lan1..lan4 lo phy0-ap0 phy1-ap0 pon0
+br-lan 成员：lan1 lan2 lan3 lan4 phy0-ap0 phy1-ap0
+nft flowtable ft { devices = { lan1 lan2 lan3 lan4 pon0 } }  ← **不含 wifi 网口**
+nft flowtable fb { devices = { lan1 lan2 lan3 lan4 } }
+```
+⇒ **`wifi_slots` 空 = `zx_pp_wifi_alloc_slot_locked()` 从未被调用**。这是零 Wi-Fi 卸载的第一现场。
+
+### 25.2 `up_wifi_flows=0` 是自锁的闸门（代码级）
+
+`zx279131_pp_offload.c`:
+- `zx_pp_wifi_ingress()` 第 1 行：`if (likely(!atomic_read(&offload->up_wifi_flows))) return NF_ACCEPT;`
+- `up_wifi_flows` 只在 `zx_pp_flow_replace()` 成功建流**之后**才 `atomic_inc`（第 1928 行），
+  且要求 `entry->dir == ZX_PP_DIR_UP && !entry->is_bridge && entry->is_wifi_in`，
+  而 `is_wifi_in` 又要求 `ctx->is_indr && in_port ∈ [0x10, 0x1f]`。
+⇒ **先有流才挂钩，先挂钩才有流** → 死锁态。`up_wifi_flows=0` ⇒ ingress hook 永远第一行返回。
+
+### 25.3 建流入口的 UNI↔UNI 分支显式拒绝（代码级，`zx_pp_flow_replace`）
+
+```
+} else {
+    /* UNI<->UNI / Wi-Fi offload needs the ZWRT single-bank CLA layout;
+     * PonWrt's dual-bank dir=UP/DN encoding stalls USCH/IDM. Keep on
+     * kernel software offload until the table layout is ported properly. */
+    ret = -EOPNOTSUPP;
+    goto out_put_in;
+}
+```
+⇒ L2 桥接 / LAN↔LAN / LAN↔Wi-Fi 的建流请求在此**无条件返回 `-EOPNOTSUPP`**。
+  这与「L2 桥接全 CPU 硬扛」的实测完全对应，也是用户第 5 点说的
+  "上游只实现了网口/wifi→pon 的 L3"。
+
+### 25.4 flow_block 绑不上 wifi 网口的根因（模块级）
+
+- `zx279131-eth` 的 `.ndo_setup_tc = zx279131_pp_setup_tc`（`zx279131_eth.c:1177`），
+  `zx279131_pp_setup_tc()` 的入口门是 `zx_pp_map_in_port(eth, ndev, &dummy_port)`，
+  wifi 网口不在 map 里 ⇒ 返回 `-EOPNOTSUPP`（那是给 lan/pon 用的绑定）。
+
+  （注：`zx279131_pp_indr_setup_cb` 这条 **indr** 路径是专门接 wifi 网口的，
+  它要求 `TC_SETUP_FT` 且 `zx_pp_is_wifi_netdev(dev)`，内部调
+  `zx_pp_wifi_alloc_slot_locked(..., indr_bind=true)`。）
+
+- 设备实读：`/lib/modules/<ver>/mt7915e.ko` 的 `strings | grep -c setup_tc` = **0**；
+  `/proc/kallsyms` 只有 `t ieee80211_netdev_setup_tc [mac80211]`，
+  `strings mac80211.ko | grep -i 'flow_block\|TC_SETUP_FT'` **无输出**。
+⇒ **主线 mt7915e/mac80211 不带 `TC_SETUP_FT` 支持** ⇒ 内核的 `flow_indr_dev_register`
+  永远不会回调 `zx_pp_indr_setup_cb` ⇒ `wifi_slots` 永远空。
+
+### 25.5 原厂就是这个位置接的线（反汇编，决定性）
+
+`/home/work/tmp/skd849-rootfs/kmodule/mt7916_ap.ko`：
+```
+U wifi_fwd_Tx          U wifi_fwd_Rx            U idm_skb_recv
+T wifi_rx_for_idm_hook (0x16fbb8)
+T wifi_tx_for_idm_hook (0x16fc3c)
+T wlan_xmit_idm_hook   (0x172cc0)
+O __ksymtab_idmdev     ← 模块导出的注册接口
+`.rodata.str1.1`: "init the wifi hardware forward handler(to idm0)" / "(to idm1)"
+```
+- `wifi_rx_for_idm_hook(skb)` → `bl RtmpOsPktRcvHandle` → 返回 0；`skb==NULL` 返回 -1。
+- `wifi_tx_for_idm_hook(skb)` → `bl rt28xx_packet_xmit`。
+- `wlan_xmit_idm_hook(dev, skb)`：把 skb 交给 **`_wifi0_/wifi1_ unicast / mcast / bcast _xmit`**，
+  并用 `wifi_tx_for_idm_hook` 的返回值表（`0x16fce0` 等 4 个指针槽，按 `0x4/0x6/0x2` 判）选路。
+- 调用点：
+  - `announce_802_3_packet()` → `bl wifi_fwd_Rx`（收到帧发给 IDM）
+  - `rt28xx_send_packets()` 判 `skb[260] & 0x80`(bit7) → `bl wifi_fwd_Tx`（上行交 IDM TX 环）
+- hook 指针表（重定位 R_AARCH64_ABS64）：`0x16f198/0x172048 = wlan_xmit_idm_hook`，
+  `0x172058 = wifi_tx_for_idm_hook`，`0x172068 = wifi_rx_for_idm_hook`。
+
+⇒ 原厂 **挂接线是 mt76 侧主动调内核导出的 `wifi_fwd_Tx/Rx`**，不是走 `TC_SETUP_FT`。
+  我们主线 mt79xx 没有这段 ⇒ **不是寄存器问题，是缺这段连线**。
+
+### 25.6 结论与下一步（可执行）
+
+- **L2 断点的三处，按顺序**：
+  1. `zx_pp_wifi_ingress` 的 `up_wifi_flows` 自锁闸门（先有流才挂钩）；
+  2. `zx_pp_flow_replace` 的 UNI↔UNI `-EOPNOTSUPP`（上游自己写上"需要单 bank CLA 布局"）；
+  3. 主线 mt7915e 无 `wifi_fwd_Tx/Rx` 等价 hook（§25.5 原厂有）。
+- **任何一条单独修都不够**，因为 1 和 2 是同一套流表逻辑的两端。
+- 真正要复现的原厂链路：**mt76 帧 → (hook) → IDM 环 → USCH/QMG → CLA 命中 → PON**，
+  以及 L2 侧 **BRG FDB 直接转发**（不经过 CLA 流表）。
+- **不再在 `zx279131_eth.c` 上改寄存器/使能位**（已三次证伪）。

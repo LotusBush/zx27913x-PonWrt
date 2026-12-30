@@ -161,3 +161,45 @@ if (Q->[0] == 0) { Q->[0] = 1; bl 0x376254 }                                    
 
 ⇒ 重建的核心不是"改哪个寄存器"，而是**把 IDM 从 CPU 侧 netdev 改造成 BRG 交换端口**，
 并补齐 FDB（含 IDM 口）编程入口。上游那条 IDM→CPU→bridge 的连线方式，本身就和硬件 L2 加速互斥。
+
+## 10. 原厂完整分层找到了（SKD848 备份已含全部 .ko，无需回传）
+
+`/home/work/zx21973x/temp/a_backup/skd848/kmodule/` 就是原厂 `/kmodule/`（设备 `ls /kmodule` 逐一对上）：
+`switch.ko` 238888、**`ffe.ko` 189632**、`tm.ko` 2542392、`bspdriver.ko` 158472、
+`upload.ko` 18656、`download.ko` 25152、`upload_optimize.ko` 35096、`wan_bridge.ko` 82296、
+`iprt.ko` 26784、`netdriver.ko` 44304、`multicast.ko` 194456、`mt7915_ap.ko` 10736144。
+
+### 10.1 分层职责（符号级证据）
+
+| 模块 | 角色 | 证据 |
+|---|---|---|
+| `switch.ko` | **API/参数校验层**，不写寄存器 | `sw_port_set_port_isolatemask`@`0x7a08` 校验后 `bl zte_api_sw_port_set_port_isolatemask`；`sw_port_set/get_port_floodcontrol`@`0x7ca0/0x7cd8` 是**只 printk 返回 0 的空桩** |
+| `tm.ko` | **硬件寄存器层** | 定义 **71 个 `zte_api_*`**（switch.ko 引用 55 个）。`zte_api_sw_port_set_port_isolatemask`@`0x785a0` → `tm_port_isolate_set`@`0x54b20` → `change_portmask`@`0x54278` + **`sbrg_set_isolate_pt_cfg`@`0x21ea8`** |
+| `ffe.ko` | **硬件快速转发引擎（含 L2）** | 导出 `ffe_add_entry`、`ffe_get_entry`、`ffe_entry_alloc/free`、`ffe_fast_forward`@`0xb150`、`ffe_fast_forward_cpu1`@`0x97c8`、`ffe_hard_start_xmit`、`ffe_dev_queue_xmit`、**`ffe_l2_entry_use`@`0x9958`、`ffe_l2_entry_del`@`0xdca8`、`ffe_l2_entry_clr`@`0xe8b0`、`ffe_clr_l2_entry_oper`@`0xe614`**、`ffe_l3_entry_use`@`0x9a70`、`cmcc_flow_add_ffe/del_ffe`；并有 `/proc` 接口 `proc_l2_entry_max/cnt/list`、`proc_l3_entry_*` |
+| `bspdriver.ko` | 板级（GPIO/BOSA/I2C/boardtype），**与交换无关** | `.text` 里 `zte_api_*` 计数 = 0；函数名全是 `bsp_*`/`bob_i2c_*`/`board_type_*` |
+
+`tm_port_isolate_set`@`0x54b20` 关键结构：`port ≤ 9` 走跳转表（`0x54bd0` 的 per-port 表 → 硬件索引 `w3`），
+再 `mvn w0, port` 取反后 `change_portmask`，最后 `sbrg_set_isolate_pt_cfg(?, w3)`；`port > 9` 直接 printk 报错。
+⇒ ISOLATE 的硬件写入点在 **`sbrg_set_isolate_pt_cfg`@`0x21ea8`**，不是 `0x1c3c0+p*4` 的裸假设。
+
+### 10.2 对既有方案的重要修正
+
+此前把 OEM 的 L2 硬件转发归到「BRG FDB + ISOLATE 掩码」。本轮证据显示 **switch.ko 的 floodcontrol 是空桩**，
+而原厂另有一个专职的 **FFE 引擎，带显式 L2 表项 API 和 `/proc` 观测口**。
+⇒ 只补 BRG 寄存器 + `ndo_fdb_add` 不足以复刻原厂 L2；**必须先搞清 `ffe_l2_entry_use`/`ffe_add_entry` 写的是哪张硬件表、什么格式**。
+⇒ 这也解释了为什么历次只改 BRG/CLA 的候选都失败：改的不是承载 L2 的那一层。
+
+### 10.3 下一步取证顺序（全部本地可做，不需设备）
+
+1. `ffe.ko`：`ffe_add_entry`@`0xb828` / `ffe_l2_entry_use`@`0x9958` / `ffe_l2_entry_del`@`0xdca8` → 定 L2 表项格式与硬件写点。
+2. `tm.ko`：`sbrg_set_isolate_pt_cfg`@`0x21ea8`、`change_portmask`@`0x54278` → 定 ISOLATE/端口掩码寄存器语义。
+3. `tm.ko`：`tm_switch_initial` → 复刻原厂 BRG 初始化顺序（含 `0x1c1c0` 逐位语义的读侧）。
+4. `ffe.ko`：`proc_l2_entry_list_seq_show`@`0x5b98` → 反推 L2 表项字段名（最省力的语义来源）。
+5. `upload.ko`/`download.ko`/`wan_bridge.ko`/`iprt.ko` → Wi-Fi↔LAN、路由侧卸载的连线方式。
+
+### 10.4 工具坑（本轮）
+
+- SKD848 BusyBox **`grep` 无 `-E`**（只有 BRE/`-e`）；按模块过滤 `/proc/kallsyms` 要用 `grep 'ffe]'` 或 `awk '$4=="[ffe]"'`。
+- 设备端 `awk '{print $3}'` 经 telnet 下发会被吞成 `$d`，输出不可用；改用 `grep` 原始行。
+- 原厂 tftpd（调试机 `D:\tftp32`）**拒绝写入**：`tftp: server error: (2) Access violation`。但已无必要——备份里都有。
+- `find / -name '*.ko'` 在原厂 flash 上会吃满 45s 时间窗，必须直接查 `/kmodule`。

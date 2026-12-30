@@ -326,7 +326,12 @@ static void zx_switch_init(struct zx_eth *eth)
 	sw_w(eth, SW_BRG_CFG344, 0x0000001e);
 	sw_w(eth, SW_BRG_CFG380, 0x0000031f);
 	sw_w(eth, SW_BRG_CFG63C, 0xaaaaaaaa);
-	sw_w(eth, SW_BRG_CFG1C0, 0x000000ff);
+	/* OEM tm_switch_brg_initial calls sbrg_set_pt_smac_look_en(port, 1)
+	 * for every port (descriptor idx27 = 0x1c1c0 bits[9:0], max=10).
+	 * Upstream only covered ports 0..7, so IDM ports 8/9 (Wi-Fi) never got
+	 * SA/MAC lookup enabled and cannot be switched in hardware.
+	 */
+	sw_w(eth, SW_BRG_CFG1C0, 0x000003ff);
 	sw_w(eth, SW_BRG_CFG1C4, 0x00055555);
 	sw_w(eth, SW_BRG_AGING, 0x000bf874);
 	sw_w(eth, SW_BRG_CFG2C0, 0xfffffcfe);

@@ -268,3 +268,32 @@ ISOLATE p0..9 = 39E 39D 39B 397 38F 39F 39F 31F 39F 39F
 2. `tm.ko` 定位 `hff_entry_use`/`csp_Hff_*` 硬件写点（§11 的 L2 落点）。
 3. SKD849 原厂在线可继续做**只读**动态取证（`/proc` 下 ffe 的 `l2_enable`/`l2_entry_cnt`/`l2_entry_list` 路径待定位，
    上轮 `find /proc -maxdepth 2 -name 'l2_*'` 无命中 ⇒ 目录层级更深或命名不同）。
+
+## 13. 第二级配置者定位成功：`tm_switch_brg_initial`（10:12）
+
+前提核验（SKD849 原厂在线）：
+- `uname -a` = `Linux skyworth 4.1.25+ #4 SMP Mon Jun 26 19:16:45 CST 2023 aarch64`
+- `/proc/kallsyms`: `ffffffc0003f8158 T switch_brg_init`（**built-in，无模块标签**）
+  ⇒ file offset = `0x3f8158 − 0x80000 = 0x378158`，**正是 §2 逐条反汇编的那个函数** ⇒ `k0.bin` 就是当前运行内核。
+- 同表另有 `ffffffbffc0c6340 t tm_switch_brg_initial [tm]` ⇒ **第二级配置者在 `tm.ko`**，
+  与 `tm_pp_cla_initial`（把 `CFG0` 由 `0x3812` 覆写为 `0x1812`）成对。
+- `[switch]` 符号 2245 个 ⇒ `switch.ko` 模块同时提供 API 层。
+
+### 13.1 `tm_switch_brg_initial`@`tm.ko:0x5fff8` 调用的具名原语（SKD848 tm.ko 同框架）
+
+| 调用 | 原语 @ tm.ko | 语义（待逐位确认） |
+|---|---|---|
+| 逐口循环 `w1=1` | `sbrg_set_pt_transfer_en`@`0x205f8` | **每端口转发使能** ← 极可能即 `0x1c1c0`（OEM `0x3ff` 10 口全开 vs 上游 `0xff` 8 口） |
+| `w0=1` | `sbrg_set_macaddr_age_en`@`0x20b30` | MAC 老化使能 |
+| `w0=1` | `sbrg_set_globle_mirror_en`@`0x23f08` | 全局镜像使能 |
+| `w0=1` | `sbrg_set_hash_collision_pktdeal`@`0x20ff8` | **FDB 哈希冲突处理** |
+| 逐口 `(port,0/1,0)` | `tm_vlan_check_ena_set`@`0x5ff50` | 每口 VLAN 检查使能 |
+| 逐口 | `sbrg_set_irq_en_mask`@`0x20570` | **BRG 中断掩码** ← 即 §3.1 已证的 `0x1c050`（OEM 运行态 `0xa`） |
+| `w0=1` | `sbrg_set_multicst_md`@`0x269c0` | **组播模式**（组播/广播泛洪行为） |
+| `w0=1` | `sbrg_set_table_sel`@`0x236f8` | 表选择 |
+| `w0=0x00213600` | `sbrg_set_srcaddr_aging_cycle`@`0x222d0` | 源地址老化周期 |
+| 逐口 `w1=1` | `sbrg_set_pt_smac_look_en`@`0x21580` | **每口 SMAC 查表使能** |
+
+⇒ **这才是动态参数的定义层**：内核 `switch_brg_init` 只给固定形式，`tm.ko` 的 `tm_switch_brg_initial`
+  用一组具名 `sbrg_*` 原语按端口/配置改写，得到 §12 的运行态。
+⇒ 语义获取方式从"猜常量"变成"读具名原语的位操作"，可逐个证明。

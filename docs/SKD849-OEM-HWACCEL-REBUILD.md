@@ -854,3 +854,80 @@ Wi-Fi ↔ LAN 的 L2 桥接 = `phy1-ap0` 帧 → CPU（mt7915e）→ Linux bridg
 
 **只改 BRG 寄存器对 Wi-Fi 路径在原理上无效** —— Wi-Fi 是 IDM 口，不在 BRG 转发通道里。
 **不再做寄存器类尝试**（这是第 4 次得同一结论）。
+
+---
+
+## 27. 2026-12-30 14:30–15:10：读完全部文档/记忆后，重核 §11 的 HFF 链路（**发现 §11.1 不成立**）
+
+用户要求「把文档和每日记忆全部读一遍再继续挖」。读完后重核 §11 的结论，发现**那条链路是错的**。
+
+### 27.1 §11.1 的「HFF 硬件表项」链路不成立（证据）
+
+§11.1 曾写：`收帧 → FFE 软件表(dev_node) → hff_entry_use → HFF 硬件表项 → 交换矩阵直转`。
+本轮把 `hff_entry_use`@`ffe.ko:0x9648` 完整反汇编（33 条指令）后：
+
+```
+hff_entry_use(x0 = 表项节点):
+  x1 = [.bss+0]                      # = &bss[0]
+  x1 = [x1 + 0x130]                  # = g_hff_cb + 0x28（十进制 304 = 0x130）
+  if (x1 == 0) goto out              # 钩子没注册就不做
+  if ([x0+648] == 0) goto out        # 表项未"激活"就不做
+  blr x1                             # 调钩子
+  if ((w0 & 0xff) == 0) goto out
+  [x0+0x2e0+56] = jiffies            # 只更新时间戳
+out: return [x0+0x2e0+56]
+```
+
+⇒ **`hff_entry_use` 不写任何硬件**，它只做「调一个钩子 + 更新时间戳」。
+⇒ 而且那个钩子（`g_hff_cb+0x28`）是 **`switch.ko` 的 `hf_query_l3_status`**（`zxic_Hff_Hook_Register`
+   第 5 个参数 x4 → `g_hff_cb+40`；`hf_query_l3_status`@`switch.ko:0x1368` → `bl sw_acl_l3_hardfast_refresh_entry`）
+   ⇒ **是 L3 的状态查询/刷新，不是 L2 表项写入**。
+⇒ **§11.1 的「hff_entry_use → HFF 硬件表项 → L2 直转」不成立，撤回。**
+
+### 27.2 `zxic_Hff_Hook_Register` 的 8 个钩子全部解出（`switch.ko:l3_hardfastReg`@0x1f70）
+
+```
+zxic_Hff_Hook_Register(x0..x7) 写 g_hff_cb+0/16/24/32/40/48/56/64（偏移 264/280/288/296/…）
+  x0 = switch.ko .text+0x448    → g_hff_cb+0
+  x1 = switch.ko .text+0x464    → g_hff_cb+16
+  x2 = switch.ko .text+0x1f00   → g_hff_cb+24
+  x3 = switch.ko .text+0x1530   → g_hff_cb+32
+  x4 = switch.ko .text+0x1368 = hf_query_l3_status   → g_hff_cb+40  ★ hff_entry_use 用的就是这个
+  x5 = switch.ko .text+0xbc8    → g_hff_cb+48
+  x6 = switch.ko .text+0x4e0    → g_hff_cb+56
+  x7 = g_hff_pps                → g_hff_cb+64
+```
+⇒ 这套 HFF 框架**全是 L3 硬快转（`sw_acl_l3_hardfast_*`）**，与 L2 无关。
+
+### 27.3 原厂真正的「快转」入口在 k0.bin 的 nf hook 骨架（新发现）
+
+`k0.bin` 的 kallsyms 里有一批 ffe 钩子符号（**模块侧调用者为空**）：
+```
+set_ffe_l3_mark_hook       0x4036ec      v6_set_ffe_l3_mark_hook       0x403794
+set_ffe_l3_route_xmit_dev_hook  0x403898  v6_set_ffe_l3_route_xmit_dev_hook  0x403858
+ffe_local_forward_hook     0x4038ac      v6_ffe_local_forward_hook     0x403d34
+get_ffe_local_entry_hook   0x4039ec      v6_get_ffe_local_entry_hook   0x403a94
+set_ffe_local_mark_hook    0x403b8c      v6_set_ffe_local_mark_hook    0x403c68
+ffe_l3_hook_init  0x73e5fc (initcall)   ffe_l3_mark_ops 0x7cf7d0 / ffe_local_forward_ops 0x7cf878 …
+__ksymtab_g_ffe_cb / __ksymtab_g_ffe_cfg
+```
+`ffe_l3_hook_init`@`0x73e5fc`：对 `0x7cf7d0` 起 4 个 ops 结构各调 `0x3bce54`
+= **`nf_register_hook`**（kallsyms 证实 `003bce54 T nf_register_hook`）。
+
+⇒ **原厂的快转入口 = k0.bin 用 `nf_register_hook` 注册的 netfilter hook**，
+  ops 里的回调指针由 ffe.ko 通过 `set_ffe_*_hook` 填（或由 `g_ffe_cb`/`g_ffe_cfg` 传递）。
+⇒ 但**实测 27 个模块里没有任何一个引用 `set_ffe_*`**（`nm | grep ' U set_ffe'` 零命中）；
+  只有 `ffe.ko` 引用 `g_ffe_cb`（3 处重定位：`.data+0x4088`、`.data+0x45a0`、`.init.text+0x340`）。
+  ⇒ 这两处（`g_ffe_cb` 的填充者、`set_ffe_*` 的调用者）**尚未定位**，是下一步的靶点。
+⇒ 顺带：`g_ffe_cfg`（k0.bin `0x8a4700`）被 ffe.ko 17 处引用、k0.bin 内零代码引用（只导出），
+  说明它是**给模块用的配置/回调表**，填充者同样待查。
+
+### 27.4 结论（可执行）
+
+- §11.1 的 HFF=L2 链路**撤回**；HFF 框架经证据确认是 **L3**（`sw_acl_l3_hardfast_*`）。
+- 原厂快转骨架 = **k0.bin 的 `nf_register_hook` + ops（`ffe_*_ops`）+ 模块填回调**。
+- 下一步（按证据强度）：
+  1. 定位 `set_ffe_*_hook` 的调用者（谁填 ops 回调）——全树 `nm` 已扫 27 个 .ko 无命中 ⇒ 可能在 k0.bin 自身或未解出的模块；
+  2. 定位 `g_ffe_cb` 的填充者（ffe.ko 只读它）；
+  3. 反汇编 `ffe_l3_hook_init` 后续（0x73e67c 之后）确认 4 个 ops 的 hooknum/priority；
+  4. 回到 L2：**L2 的硬件落点仍未找到**（BRG FDB 无法表达 port8/9；HFF 已证是 L3；FFE 的 L2 表 `dev_node` 是软件表）。

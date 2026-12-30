@@ -320,32 +320,51 @@ static void zx_switch_init(struct zx_eth *eth)
 	sw_w(eth, 0x14784, 0x55555515U);
 	sw_w(eth, 0x14788, 0x10041505U);
 
-	/* BRG init: OEM tm_switch_brg_initial contract minus BRG RAM access
-	 * window 0x1c014 (runtime scratch, not an init constant; writing
-	 * 0x01000fff there poisoned brg_ram_get/set and broke L2 in b74f69d).
-	 * SW_BRG_ISOLATE keeps OEM bit0 (PP_DOPC) on p1..p9.
+	/* BRG init (from U-Boot + plat.ko + tm.ko DOPC port 0 forward) */
+	sw_w(eth, SW_BRG_EN, 0x002003ff);
+	sw_w(eth, SW_BRG_CFG340, 0x3d5ff7ff);
+	sw_w(eth, SW_BRG_CFG344, 0x0000001e);
+	sw_w(eth, SW_BRG_CFG380, 0x0000031f);
+	sw_w(eth, SW_BRG_CFG63C, 0xaaaaaaaa);
+	/* OEM tm_switch_brg_initial calls sbrg_set_pt_smac_look_en(port, 1)
+	 * for every port (descriptor idx27 = 0x1c1c0 bits[9:0], max=10).
+	 * Upstream only covered ports 0..7, so IDM ports 8/9 (Wi-Fi) never got
+	 * SA/MAC lookup enabled and cannot be switched in hardware.
 	 */
-	sw_w(eth, SW_BRG_EN, 0x002083ff);
-	sw_w(eth, SW_BRG_CFG340, 0x155557ff);
-	sw_w(eth, SW_BRG_CFG344, 0x00000000);
-	sw_w(eth, SW_BRG_CFG380, 0x00000001);
-	sw_w(eth, SW_BRG_CFG63C, 0x00aaaaaa);
 	sw_w(eth, SW_BRG_CFG1C0, 0x000003ff);
 	sw_w(eth, SW_BRG_CFG1C4, 0x00055555);
+	sw_w(eth, SW_BRG_AGING, 0x000bf874);
+	/*
+	 * OEM tm_switch_brg_initial (tm.ko @0x604c0) loops all 10 ports:
+	 *   sbrg_set_pt_da_lookup_en(port, 1)      -> 0x1c2c0 bits[9:0]   = 0x3ff
+	 *   sbrg_set_unknown_unicst_fwd(port, 0)   -> 0x1c2c0 bits[19:10] = 0x000
+	 *   sbrg_set_unknown_multicst_fwd(port, 1) -> 0x1c2c0 bits[29:20] = 0x3ff
+	 * then unknown_unicst_fwd(0, 1) for port 0 only -> bits[19:10] = 0x001
+	 * SKD848 OEM runtime reads back 0x3ff007ff.
+	 * Upstream wrote 0xfffffcfe = DA lookup only on ports 1..7 (0x0fe):
+	 * IDM ports 8/9 (Wi-Fi) and port 0 never look up the FDB, so L2 bridge
+	 * traffic stayed on the CPU.  CFG1C0 0x3ff only enabled SA learning.
+	 */
 	sw_w(eth, SW_BRG_CFG2C0, 0x3ff007ff);
-	sw_w(eth, SW_BRG_CFG300, 0x000007ff);
-	sw_w(eth, SW_BRG_CFG304, 0x00000000);
-	sw_w(eth, SW_BRG_CFG50, 0x0000000a);
+	sw_w(eth, SW_BRG_CFG300, 0x00ffffff);
+	sw_w(eth, SW_BRG_CFG304, 0xffffffff);
+	sw_w(eth, SW_BRG_CFG50, 0xffffffff);
 	sw_w(eth, SW_BRG_CFG14, 0x01000000);
 	sw_w(eth, SW_BRG_CFG1C, 0x00078001);
-	sw_w(eth, SW_BRG_CFG8, 0x003fffff);
-	sw_w(eth, SW_BRG_AGING, 0x00211b00);
+	sw_w(eth, SW_BRG_CFG8, 0x00260000);
 
-	/* SW_BRG_ISOLATE(p): exact OEM ZX279131 runtime values. */
+	/*
+	 * SW_BRG_ISOLATE(p): 1 = allowed destination port (OEM ZX279131 runtime
+	 * verified on SKD848 stock: 0x39e/39d/39b/397/38f/39f/31f/39f/39f).
+	 * Clear bit0 (Port 0 = PP_DOPC/CPU) from every UNI/IDM mask: BRG FDB
+	 * hardware forwards UNI 1..4 <-> UNI and IDM 8..9 directly without
+	 * copying the same frame to CPU where Linux bridge would forward it
+	 * again (double-forwarding / link re-training).
+	 */
 	{
 		static const u32 isolate_mask[10] = {
-			0x39e, 0x39d, 0x39b, 0x397, 0x38f,
-			0x39f, 0x39f, 0x31f, 0x39f, 0x39f
+			0x39e, 0x39c, 0x39a, 0x396, 0x38e,
+			0x39e, 0x39e, 0x31e, 0x39e, 0x39e
 		};
 
 		for (i = 0; i < 10; i++)

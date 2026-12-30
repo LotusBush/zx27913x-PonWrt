@@ -122,3 +122,42 @@ SHA `96b51c46629df4a794fdf33bd97dcdaad854c4dc07daa7c2232c5e085c81343a`，发布 
 - `idmfdb.ko` / `bspdriver.ko`（F7610M）取回 —— port8/9 FDB 通路
 - 我们设备 `0x1c008/1c300/1c2c0` 运行态（本轮 SSH 超时未采）
 - OEM 负载态 FDB（验证学习 + 未知 DA 动作）
+
+## 9. Wi-Fi / IDM 通路取证（09:50 本轮，指令级）
+
+### 9.1 `wifi_fwd_Tx`@`0x3762ac` = IDM TX 环入队 + 踢硬件（**证实**，此前是断言）
+
+```
+x22 = IDM 控制块 (0x88b9f0);  Q = [x22,#56]
+if (Q->[104] > [0x7c73ac])  { counter0x89b8f0+784++; bl 0x391260(w1=1); return }   # 队深超限 → 丢弃
+else { lock(Q+0x88); 挂 skb 到 Q->[96]/Q->[88] 链表尾; Q->[104]++; counter0x89b8f0+792++; unlock }
+if (Q->[0] == 0) { Q->[0] = 1; bl 0x376254 }                                        # idm_trigger_tx_irq
+```
+⇒ **全程不写任何 BRG / PP 寄存器**，只是把帧塞进 IDM TX 环并触发 IDM 硬件中断。
+⇒ 硬件出口是 IDM DMA 环，不是 CPU 协议栈。
+
+### 9.2 `switch_idm_init`@`0x376620` 不碰 BRG 块
+
+全函数只引用两个块基：`SW+0x8008`(`0x3767d4`)、`SW+0x8004`(`0x3767e4`)，即 IDM 环基址/尺寸；
+`0x10,lsl#12` 两处（`0x3767dc`、`0x376818`）是 **DMA 地址算术**（`w2+0x10000`、`dma_alloc_coherent(0x900)` 结果偏移），不是寄存器偏移。
+调用：`idm_net_register`@`0x3753fc` ×2（X/T 两个 IDM 设备）、`idm_cfg_byteorder`@`0x3765f8`。
+⇒ **不存在独立的 "IDM slot ↔ BRG 端口绑定寄存器"**。
+
+### 9.3 推论（带限定）
+
+- IDM/Wi-Fi 口在原厂就是 **BRG 的原生端口 8/9**：BRG 侧 `0x1c1c0` stock 写 `0x3ff`（10 位全置）、上游写 `0xff`（只 8 位），
+  缺的两位在结构上正好对应 ISOLATE 有 10 项（`0x1c3c0..0x1c3e4`）= 10 个 BRG 端口这一事实。
+- **限定**：`0x1c1c0` 的逐位语义（是"端口使能"还是别的每端口属性）**尚未证明**——stock 内核里它只有 `switch_brg_init` 一个写者、无读侧、F7610M 用独立基址指针（`#0x1c,lsl#12` 零命中）也扫不到 setter。
+  ⇒ 不得据此直接改码；需从读侧、proc 接口（`create_l2_proc`@`0x3782bc`/`_dump_vlan_info`）或 `idmfdb.ko` 取证。
+- `switch_add_mac` 的 `byte0 = 1<<port` 经 `strb` 截断 ⇒ port 8/9 无法入 FDB ⇒ IDM 侧转发表必另有通路（`idmfdb.ko`，未取回）。
+
+### 9.4 与上游的架构差（这是 CPU 硬扛的根因）
+
+| | 原厂 | 上游 / 我们 |
+|---|---|---|
+| IDM 角色 | BRG 交换矩阵的原生端口（DMA 环进出） | **面向 CPU 的 netdev**（IDM RX ring → 协议栈） |
+| Wi-Fi↔LAN | `wifi_fwd_Tx` → IDM 环 → BRG 硬件转发 | IDM → CPU → Linux bridge → `zx_port_xmit` → PP_DMA_TX1 |
+| 实测 | port0 仅 `in 4696/out 28881` | `lan4 rx +150,577/2s` ≈ `phy1-ap0 tx +152,020/2s`，cpu0 softirq 100% |
+
+⇒ 重建的核心不是"改哪个寄存器"，而是**把 IDM 从 CPU 侧 netdev 改造成 BRG 交换端口**，
+并补齐 FDB（含 IDM 口）编程入口。上游那条 IDM→CPU→bridge 的连线方式，本身就和硬件 L2 加速互斥。

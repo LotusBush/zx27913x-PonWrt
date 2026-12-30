@@ -334,7 +334,18 @@ static void zx_switch_init(struct zx_eth *eth)
 	sw_w(eth, SW_BRG_CFG1C0, 0x000003ff);
 	sw_w(eth, SW_BRG_CFG1C4, 0x00055555);
 	sw_w(eth, SW_BRG_AGING, 0x000bf874);
-	sw_w(eth, SW_BRG_CFG2C0, 0xfffffcfe);
+	/*
+	 * OEM tm_switch_brg_initial (tm.ko @0x604c0) loops all 10 ports:
+	 *   sbrg_set_pt_da_lookup_en(port, 1)      -> 0x1c2c0 bits[9:0]   = 0x3ff
+	 *   sbrg_set_unknown_unicst_fwd(port, 0)   -> 0x1c2c0 bits[19:10] = 0x000
+	 *   sbrg_set_unknown_multicst_fwd(port, 1) -> 0x1c2c0 bits[29:20] = 0x3ff
+	 * then unknown_unicst_fwd(0, 1) for port 0 only -> bits[19:10] = 0x001
+	 * SKD848 OEM runtime reads back 0x3ff007ff.
+	 * Upstream wrote 0xfffffcfe = DA lookup only on ports 1..7 (0x0fe):
+	 * IDM ports 8/9 (Wi-Fi) and port 0 never look up the FDB, so L2 bridge
+	 * traffic stayed on the CPU.  CFG1C0 0x3ff only enabled SA learning.
+	 */
+	sw_w(eth, SW_BRG_CFG2C0, 0x3ff007ff);
 	sw_w(eth, SW_BRG_CFG300, 0x00ffffff);
 	sw_w(eth, SW_BRG_CFG304, 0xffffffff);
 	sw_w(eth, SW_BRG_CFG50, 0xffffffff);

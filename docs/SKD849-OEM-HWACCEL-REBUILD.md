@@ -1037,8 +1037,8 @@ zx_pp_cla_write_hash()  // hash_addr<0x100→ram2、<0x200→ram3、<0x280→ram
 - 我们缺 = ①初始化规则集 ②L2 条目字段编码。
 - 下一步（按证据强度）：
   1. 把 `tm_acl_l2_fast_init` 的 128B 模板 + 11 条规则逐字节还原（模拟 bfi 序列）；
-  2. 解 extra_index/extra_rule 编址映射到 `zx_pp_cla_write(ram_id, addr) 的 (ram,addr);�&ˈ9g*9�$y.�]9b'yi��c%�a�:$/yg,LH9�hz)�9b&{�"9ceyc�:a���"{�#9k���.�j�:+�H���YH9ki�.h:+�y�l
-�9�iy��H�x� ## 28 原厂 L2 硬件落点 = CLA 额外规则表（2026-12-30 15:0x，证据链完整）
+  2. 解 extra_index/extra_rule 编址映射到 `zx_pp_cla_write(ram_id, addr) 的 (ram,addr);�&ˈ9g*9�$y.�]9b'yi��c%�a�:$/yg,LH9�hz)�9b&{�"9ceyc�:a���"{�#9k���.�j�:+�H���YH9ki�.h:+�y�l
+�9�iy��H�x� ## 28 原厂 L2 硬件落点 = CLA 额外规则表（2026-12-30 15:0x，证据链完整）
 
 上轮（§27）结论是「L2 硬件落点仍未找到」。本轮找到，且**拿到寄存器级闭环**：
 原厂 L2 不是 BRG FDB（它只有 MAC 学习，IDM 口 8/9 无法入表即 §22 结论），
@@ -1146,3 +1146,7 @@ zx_pp_cla_write_hash()  // hash_addr<0x100→ram2、<0x200→ram3、<0x280→ram
   1. 把 `tm_acl_l2_fast_init` 的 128B 模板 + 11 条规则逐字节还原（模拟 bfi 序列）；
   2. 解 extra_index/extra_rule 编址映射到 `zx_pp_cla_write(ram_id, addr)` 的 (ram,addr)；
   3. 在我们 eth 初始化里落地 11 条规则（单变量），实机验证 BRG idx41 学习计数 + 桥接 CPU。
+
+## §29 单变量修复 68e4d8d: OEM L2 CLA 模板落地
+
+上游 zx_pp_program_cla_tables 已有 for(k=1;k<=11;k++) 写 ram=1,addr=k*8+4..7, 与 OEM tm_acl_l2_fast_init 的 w20=8..88,w22=w20+2 同编址。但 v4_l2/v6_l2 模板字节错误: OEM v4_l2 = 上游 v4_l3 + D[9]=0xffffffff,D[10]=0x00000fff (上游 D[0]=0x00002492,D[3]=0x00000001,D[9]=0x00000fff 错); OEM v6_l2 = 上游 v6_l3 + D[15]=0xffffffff,D[16]=0x00000fff (上游 D[1]=0x60036db6,D[6]=0x00000002,D[15]=0x00000fff 错)。第二bug(待下一刀): zx_pp_set_extra_index_active 写 18 字, OEM cla_set_acl_extra_index_table@0x408450 是 ram=0,addr=index_id,5字(data 4..0), 且 active=true 只在 flows_active>0 调会覆盖 L2 index。交付 commit 68e4d8d, 目录 2026-12-31-00-43-33, SHA be87d4b378768eea9be51d6de37bde12ab9e609c41299f6fba22d0fb1ca8147f, 调试机 D:	ftp32\ponwrt-skd849-oem-l2-template.bin。判据: CLA ram1 addr 8..43 读回新模板, BRG idx41 学习计数增长, Wi-Fi↔LAN 桥接 CPU 下降。

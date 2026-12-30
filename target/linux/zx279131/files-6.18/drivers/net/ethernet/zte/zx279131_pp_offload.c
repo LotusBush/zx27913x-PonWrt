@@ -859,18 +859,21 @@ static int zx_pp_program_cla_tables(struct zx_eth *eth)
 		[12] = 0xffffffffU, [13] = 0xffffffffU, [14] = 0xffffffffU,
 		[15] = 0xffffffffU, [16] = 0x00000fffU,
 	};
+	/* OEM tm_acl_l2_fast_init, captured by user-space replay on SKD849.
+	 * v4_l2 = OEM v4_l3 + D[9]=0xffffffff, D[10]=0x00000fff; v6_l2 = OEM v6_l3 + D[15]=0xffffffff, D[16]=0x00000fff.
+	 */
 	static const u32 v4_l2[18] = {
-		[0] = 0x00002492U, [1] = 0x80000000U, [2] = 0x2100e0c0U,
-		[3] = 0x00000001U, [6] = 0xf0000000U, [7] = 0xfffff00fU,
-		[8] = 0xffffffffU, [9] = 0x00000fffU,
+		[0] = 0x0016a492U, [1] = 0x80000000U, [2] = 0x2100e0c0U,
+		[3] = 0x00002001U, [6] = 0xf0000000U, [7] = 0xfffff00fU,
+		[8] = 0xffffffffU, [9] = 0xffffffffU, [10] = 0x00000fffU,
 	};
 	static const u32 v6_l2[18] = {
-		[0] = 0xdb6db6dbU, [1] = 0x60036db6U, [2] = 0xe0c0a080U,
+		[0] = 0xdb6db6dbU, [1] = 0x616b6db6U, [2] = 0xe0c0a080U,
 		[3] = 0x61412100U, [4] = 0xe1c1a181U, [5] = 0x62422201U,
-		[6] = 0x00000002U, [7] = 0xfffffff0U, [8] = 0xffffffffU,
+		[6] = 0x00002002U, [7] = 0xfffffff0U, [8] = 0xffffffffU,
 		[9] = 0xffffffffU, [10] = 0xffffffffU, [11] = 0xffffffffU,
 		[12] = 0xffffffffU, [13] = 0xffffffffU, [14] = 0xffffffffU,
-		[15] = 0x00000fffU,
+		[15] = 0xffffffffU, [16] = 0x00000fffU,
 	};
 	u32 zeros[18] = { 0 };
 	u32 row[18];

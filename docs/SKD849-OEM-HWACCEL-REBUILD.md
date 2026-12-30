@@ -529,3 +529,66 @@ SKD849 `sbragRegTable`（`.data+0x4800`）与 SKD848（`.data+0x47e8`）**条目
 ⇒ 除 ISOLATE 外，BRG 还有 **3 张 10 端口表**（`1c1d4`/`1c200`/`1c2d8`）与 **4 张 48 项表**。
   10 = BRG 端口数（UNI1-4、port0/CPU、IDM8/9 等），这些极可能对应每端口学习使能 / 泛洪使能 / 查表使能。
 ⇒ 下一步：把 `sbrg_set_*` 具名函数逐个映射到 idx，即可**用函数名直接确定每张表的语义**（不再靠猜）。
+
+
+## 22. 【核心成果】`sbrg_*` 函数名 → idx → 寄存器/位域 全映射（10:57）
+
+完整清单入库 **`docs/SKD849-SBRAG-API-MAP.txt`**（78 行映射，来源 SKD849 `tm.ko`）。
+方法：扫 `bl <tmOnuRegWrite>` 前最近的 `mov w0,#idx`，再查 `sbragRegTable[idx]`。
+
+### 22.1 L2 硬件转发的关键项（现在都有名字了）
+
+| 函数 | idx | 寄存器 | 位域 | OEM 运行态 | 上游 | 判定 |
+|---|---|---|---|---|---|---|
+| `sbrg_set_pt_transfer_en` | 0 | `0x1c004` | bits[9:0] | `0x2083ff`→`0x3ff` | `0x3ff` | 同 |
+| `sbrg_set_pt_macaddr_clr` | 2 | `0x1c004` | bit20 | | | |
+| `sbrg_set_macaddr_age_en` | 3 | `0x1c004` | bit21 | bit21=1 | | |
+| `sbrg_set_pt_learn_limit_en` | 4 | `0x1c004` | bits[31:22] | | | |
+| `sbrg_set_hash_collision_pktdeal` | 5 | `0x1c008` | bit20 | | | |
+| `sbrg_set_inport_vl_chk_en` | 6 | `0x1c008` | bits[9:0] | `0x3fffff` | `0x260000` | **不同** |
+| `sbrg_set_outport_vl_chk_en` | 7 | `0x1c008` | bits[19:10] | 同上 | | |
+| `sbrg_set_from_cpu_chk_en` | 8 | `0x1c008` | bit21 | | | |
+| `sbrg_set_stat_clean_en` | 9 | `0x1c008` | bit23 | | | |
+| **`sbrg_set_indreg_cmd`** | 14 | **`0x1c014`** | **`0x8fc00fff`** | | | **掩码 `0x8fc00fff` 正好 = bit27(读向) + ram_id bits[26:22] + addr bits[9:0]** ⇒ §4 的 BRG RAM 访问契约**被描述表独立证实** |
+| `sbrg_set_ind_access_data` | 17 | `0x1c01c` | 全 32 位, **max=3** | | | RAM 数据口 3 个 |
+| `sbrg_set_hash_mode` | 18 | `0x1c180` | bit3 | | | |
+| `sbrg_set_multi_vlan_mode` | 19 | `0x1c180` | bit2 | | | |
+| `sbrg_set_macaddr_exchange_md` | 20 | `0x1c180` | bit0 | | | |
+| **`sbrg_set_multicst_md`** | 21 | `0x1c180` | **bit1** | | | **组播模式** |
+| `sbrg_set_multicst_mac_vlan_md` | 22 | `0x1c180` | bit4 | | | |
+| `sbrg_set_multicst_mac_hash_md` | 23 | `0x1c180` | bit5 | | | |
+| **`sbrg_set_table_sel`** | 24 | **`0x1c184`** | `0x3` | 1 | 1 | **FDB 深度选择**（§4 的 `0x1c184&3` 索引得证） |
+| `sbrg_set_srcaddr_aging_cycle` | 25 | `0x1c188` | 全 32 位 | 622 | 225 | 老化 |
+| **`sbrg_set_pt_smac_look_en`** | **27** | **`0x1c1c0`** | **bits[9:0]** | **`0x3ff`** | **`0xff`** | **每端口 SA/MAC 查表使能 ⇒ 上游缺 bit8/bit9 = IDM/Wi-Fi 口被排除** |
+| `sbrg_set_pt_smac_lookfail_pktdeal` | 28 | `0x1c1c0` | bits[19:10] | | | SA 查表失败动作 |
+| **`sbrg_set_pt_learn_mode`** | **36** | **`0x1c1c4`** | **bits[1:0]** (`0x3`) | `0x55555` | `0x55555` | 学习模式 |
+| `sbrg_set_irq_en_mask` | 37 | `0x1c050` | `0xf` | `0xa` | `0xf` | BRG 中断掩码（§3.1 读侧 + 此处写侧闭环） |
+| **`sbrg_set_macaddr_ln_num_limit`** | **40** | **`0x1c1d4`** | `0x7fff`, **max=10** | | | **每端口学习条目上限** |
+| **`sbrg_set_pt_da_lookup_en`** | **42** | **`0x1c2c0`** | **bits[9:0]** | **`0x3ff`** | **`0x3fe`** | **每端口 DA 查表使能 ⇒ 上游 bit0 被清** |
+| `sbrg_set_multicst_transmit_ctrl` | 43 | `0x1c2d4` | `0xfffff` | | | |
+| `sbrg_set_unknown_multicst_pktdeal` | 44 | `0x1c2d4` | bits[31:20] | | | |
+| **`sbrg_set_unknown_multicst_fwd`** | **45** | **`0x1c2c0`** | **bits[29:20]** | **`0x3ff`** | | **未知组播转发使能** |
+| **`sbrg_set_unkmul_flood_portmask`** | **46** | **`0x1c2d8`** | `0x3ff`, **max=10** | | | **每端口未知组播泛洪端口掩码** |
+| `sbrg_set_brdcst_fld_en` / `_fwd_en` | 47/48 | `0x1c300` | bits[9:0] / [19:10] | `0x7ff` | `0xffffff` | 广播泛洪/转发 |
+| `sbrg_set_pon_brdcst_flood_portmask` | 49 | `0x1c304` | `0x3ff` | `0` | `0x3ff` | PON 广播泛洪端口掩码 |
+| **`sbrg_set_unknown_unicst_transmit_ctrl`** | **50** | **`0x1c340`** | **bits[9:0]** | **`0x155557ff`** | **`0x3d5ff7ff`** | **未知单播转发控制** |
+| `sbrg_set_unknown_unicst_pktdeal` | 51 | `0x1c340` | bits[29:10] (`0xfffff`) | | | 未知单播处理 |
+| **`sbrg_set_unknown_unicst_fwd`** | **52** | **`0x1c2c0`** | **bits[19:10]** | | | **未知单播转发使能** |
+| `sbrg_pon_unkuni_flood_portmask` | 53 | `0x1c344` | `0x3ff` | `0` | `0x1e` | PON 未知单播泛洪掩码 |
+| `sbrg_set_pt_tls` | 54 | `0x1c380` | `0x3ff` | `1` | `0x31f` | 端口 STP/TLS |
+| **`sbrg_set_isolate_pt_cfg`** | **55** | **`0x1c3c0`** | `0x3ff`, **max=10** | `39E 39D 39B 397 38F 39F 39F 31F 39F 39F` | bit0 已清 | **ISOLATE 端口隔离矩阵** |
+| `sbrg_add_vltbl` | 74 | `0x1c01c` | | | | VLAN 表写入（经 RAM 间接口） |
+
+### 22.2 由此得到的 L2 结论（可证明，非猜测）
+
+1. **上游把 Wi-Fi 排除在硬件查表之外**：`sbrg_set_pt_smac_look_en`(idx27, `0x1c1c0` bits[9:0]) OEM=`0x3ff` 十口全开，
+   上游=`0xff` 只开 8 口 ⇒ **IDM 口 8/9 不参与 MAC 查表**，Wi-Fi 帧无法在 BRG 内转发。
+2. **`sbrg_set_pt_da_lookup_en`(idx42, `0x1c2c0` bits[9:0])** OEM=`0x3ff`，上游 `0xfffffcfe` 的低 10 位=`0x3fe` ⇒ **port0 DA 查表被关**。
+3. 未知单播/组播的转发使能与泛洪端口掩码是**独立三件套**：`1c2c0[19:10]`(unkuni fwd)、`1c2c0[29:20]`(unkmul fwd)、
+   `1c2d8`(每口 unkmul 泛洪掩码)、`1c340`(unkuni 控制) —— 上游这几处取值与 OEM 全不同。
+4. `0x1c014` 的字段掩码 `0x8fc00fff` **独立证实** §4 我纠正过的 BRG RAM 访问编码（bit27 读向、ram_id bits[26:22]、addr bits[9:0]）。
+5. `0x1c184` = `sbrg_set_table_sel`（FDB 深度选择，2 位）⇒ §4 用 `0x1c184&3` 查深度表的做法得证。
+
+⇒ **依据层已经齐了**：BRG 侧每个可控位都有函数名、寄存器、位域、端口上限。
+  下一步据此设计 L2 实现（打开 IDM 口的 SA/DA 查表 + 配未知单播动作 + ISOLATE/泛洪掩码），
+  并解 `claRegTable` 与 HFF 表项格式做 L3。

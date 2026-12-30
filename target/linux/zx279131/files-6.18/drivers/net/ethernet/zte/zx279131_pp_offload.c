@@ -970,33 +970,25 @@ static int zx_pp_program_cla_tables(struct zx_eth *eth)
 
 static int zx_pp_set_extra_index_active(struct zx_eth *eth, bool active)
 {
-	u32 row[18];
+	/* OEM tm_acl_l2_fast_init captured by full 11-round replay:
+	 * ram=0, addr=index_id (1..11), 5 words per write, twice per round:
+	 *   IPv4: 0x0016a492, 0x80000000, 0x2100e0c0, 0x00002001, index_valid=0x1
+	 *   IPv6: 0xdb6db6db, 0x616b6db6, 0xe0c0a080, 0x61412100, index_valid=0xa185
+	 * Same values for every index_id 1..11; no active gating in OEM.
+	 */
+	static const u32 ipv4[5] = {
+		0x0016a492U, 0x80000000U, 0x2100e0c0U, 0x00002001U, 0x00000001U
+	};
+	static const u32 ipv6[5] = {
+		0xdb6db6dbU, 0x616b6db6U, 0xe0c0a080U, 0x61412100U, 0x00c1a185U
+	};
 	int k, ret;
 
-	for (k = 0; k < 16; k++) {
-		memset(row, 0, sizeof(row));
-		if (active && k < 14) {
-			u32 b = (u32)k * 8U;
-
-			row[0] = ((b + 3U) << 24) | ((b + 2U) << 16) |
-				 ((b + 1U) << 8) | b;
-			row[1] = ((b + 7U) << 24) | ((b + 6U) << 16) |
-				 ((b + 5U) << 8) | (b + 4U);
-			row[2] = row[0] | 0x80808080U;
-			row[3] = row[1] | 0x80808080U;
-
-			if (k == 0 || k == 13)
-				row[4] = 0x00140000U;
-			else if (k == 11)
-				row[4] = 0x0014f3f3U;
-			else if (k == 12)
-				row[4] = 0x0014fcfcU;
-			else
-				row[4] = 0x0014f0f0U;
-		} else {
-			row[4] = 0x00040000U;
-		}
-		ret = zx_pp_cla_write(eth, 0, k, row, 18);
+	for (k = 1; k <= 11; k++) {
+		ret = zx_pp_cla_write(eth, 0, k, ipv4, 5);
+		if (ret)
+			return ret;
+		ret = zx_pp_cla_write(eth, 0, k, ipv6, 5);
 		if (ret)
 			return ret;
 	}

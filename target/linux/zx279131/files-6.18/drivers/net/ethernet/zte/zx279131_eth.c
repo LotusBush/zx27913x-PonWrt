@@ -824,6 +824,18 @@ static int zx_pp_rx_queue(struct zx_eth *eth, int q, int budget)
 
 		bool from_pon = (w3 & BIT(0)) || (q >= 8);
 
+		atomic64_inc(&eth->dbg_rx_q[q & 15]);
+		if (src_port >= 0 && src_port < 10)
+			atomic64_inc(&eth->dbg_rx_port[src_port]);
+		{
+			int wi = atomic_inc_return(&eth->dbg_word_idx) & 7;
+			eth->dbg_words[wi].q = q;
+			eth->dbg_words[wi].w0 = w0;
+			eth->dbg_words[wi].w1 = w1;
+			eth->dbg_words[wi].w2 = w2;
+			eth->dbg_words[wi].w3 = w3;
+		}
+
 		idx = (idx + 1) & (ZX_RX_RING_DEPTH - 1);
 		done++;
 
@@ -977,6 +989,9 @@ static netdev_tx_t zx_port_xmit(struct sk_buff *skb, struct net_device *ndev)
 	u8 *dst;
 	u32 len, pad_len;
 	int bp;
+
+	if (zp->port >= 0 && zp->port < 10)
+		atomic64_inc(&eth->dbg_tx_port[zp->port]);
 
 	if (skb->len > 2000) {
 		ndev->stats.tx_dropped++;

@@ -313,6 +313,13 @@ struct zx_eth {
 	spinlock_t bmu_lock;
 	struct mutex mdio_lock;
 	struct mutex open_lock;
+
+	/* Read-only packet path tracing (debugfs pkt_trace) */
+	atomic64_t dbg_rx_port[10];
+	atomic64_t dbg_tx_port[10];
+	atomic64_t dbg_rx_q[16];
+	atomic_t dbg_word_idx;
+	struct { u32 q, w0, w1, w2, w3; } dbg_words[8];
 };
 
 static inline u32 pp_r(struct zx_eth *eth, u32 off)

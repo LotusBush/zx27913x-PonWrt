@@ -2828,6 +2828,43 @@ static const struct file_operations zx_pp_reg_fops = {
 	.llseek = default_llseek,
 };
 
+static int zx_pkt_trace_show(struct seq_file *m, void *v)
+{
+	struct zx_pp_offload *offload = m->private;
+	struct zx_eth *eth = offload->eth;
+	int i;
+
+	seq_puts(m, "RX by src_port (0..9):\n");
+	for (i = 0; i < 10; i++)
+		seq_printf(m, "  p%d: %lld\n", i, atomic64_read(&eth->dbg_rx_port[i]));
+	seq_puts(m, "TX by zx_port.port (0..3 = lan1..lan4):\n");
+	for (i = 0; i < 4; i++)
+		seq_printf(m, "  p%d: %lld\n", i, atomic64_read(&eth->dbg_tx_port[i]));
+	seq_puts(m, "RX by queue (0..15):\n");
+	for (i = 0; i < 16; i++)
+		seq_printf(m, "  q%d: %lld\n", i, atomic64_read(&eth->dbg_rx_q[i]));
+	seq_puts(m, "Last 8 RX descriptors (q w0 w1 w2 w3):\n");
+	for (i = 0; i < 8; i++) {
+		seq_printf(m, "  [%d] q=%u w0=%08x w1=%08x w2=%08x w3=%08x\n",
+			   i, eth->dbg_words[i].q, eth->dbg_words[i].w0,
+			   eth->dbg_words[i].w1, eth->dbg_words[i].w2,
+			   eth->dbg_words[i].w3);
+	}
+	return 0;
+}
+
+static int zx_pkt_trace_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, zx_pkt_trace_show, inode->i_private);
+}
+
+static const struct file_operations zx_pkt_trace_fops = {
+	.open = zx_pkt_trace_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 static ssize_t zx_sw_reg_read(struct file *file, char __user *ubuf,
 			      size_t count, loff_t *ppos)
 {
@@ -2973,6 +3010,8 @@ int zx279131_pp_offload_init(struct zx_eth *eth)
 							  offload->dbg_dir,
 							  offload,
 							  &zx_sw_reg_fops);
+		debugfs_create_file("pkt_trace", 0444, offload->dbg_dir,
+				    offload, &zx_pkt_trace_fops);
 	}
 
 	dev_info(eth->dev,

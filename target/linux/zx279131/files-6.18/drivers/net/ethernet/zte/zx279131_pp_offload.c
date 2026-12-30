@@ -859,21 +859,19 @@ static int zx_pp_program_cla_tables(struct zx_eth *eth)
 		[12] = 0xffffffffU, [13] = 0xffffffffU, [14] = 0xffffffffU,
 		[15] = 0xffffffffU, [16] = 0x00000fffU,
 	};
-	/* OEM tm_acl_l2_fast_init, captured by user-space replay on SKD849.
-	 * v4_l2 = OEM v4_l3 + D[9]=0xffffffff, D[10]=0x00000fff; v6_l2 = OEM v6_l3 + D[15]=0xffffffff, D[16]=0x00000fff.
-	 */
+	/* ZWRT payload_t0/t1 (single-bank L2 rule set, same source as PonWrt). */
 	static const u32 v4_l2[18] = {
-		[0] = 0x0016a492U, [1] = 0x80000000U, [2] = 0x2100e0c0U,
-		[3] = 0x00002001U, [6] = 0xf0000000U, [7] = 0xfffff00fU,
-		[8] = 0xffffffffU, [9] = 0xffffffffU, [10] = 0x00000fffU,
+		[0] = 0x00002492U, [1] = 0x80000000U, [2] = 0x2100e0c0U,
+		[3] = 0x00000001U, [6] = 0xf0000000U, [7] = 0xfffff00fU,
+		[8] = 0xffffffffU, [9] = 0x00000fffU,
 	};
 	static const u32 v6_l2[18] = {
-		[0] = 0xdb6db6dbU, [1] = 0x616b6db6U, [2] = 0xe0c0a080U,
+		[0] = 0xdb6db6dbU, [1] = 0x60036db6U, [2] = 0xe0c0a080U,
 		[3] = 0x61412100U, [4] = 0xe1c1a181U, [5] = 0x62422201U,
-		[6] = 0x00002002U, [7] = 0xfffffff0U, [8] = 0xffffffffU,
+		[6] = 0x00000002U, [7] = 0xfffffff0U, [8] = 0xffffffffU,
 		[9] = 0xffffffffU, [10] = 0xffffffffU, [11] = 0xffffffffU,
 		[12] = 0xffffffffU, [13] = 0xffffffffU, [14] = 0xffffffffU,
-		[15] = 0xffffffffU, [16] = 0x00000fffU,
+		[15] = 0x00000fffU,
 	};
 	u32 zeros[18] = { 0 };
 	u32 row[18];
@@ -903,8 +901,8 @@ static int zx_pp_program_cla_tables(struct zx_eth *eth)
 			return ret;
 	}
 
-	for (k = 1; k <= 11; k++) {
-		u32 base = (u32)k * 8U;
+	for (k = 0; k < 11; k++) {
+		u32 base = 12U + (u32)k * 8U;
 
 		memcpy(row, v4_l2, sizeof(row));
 		row[17] = 0x00000000U;
@@ -970,29 +968,38 @@ static int zx_pp_program_cla_tables(struct zx_eth *eth)
 
 static int zx_pp_set_extra_index_active(struct zx_eth *eth, bool active)
 {
-	/* OEM tm_acl_l2_fast_init captured by full 11-round replay:
-	 * ram=0, addr=index_id (1..11), 5 words per write, twice per round:
-	 *   IPv4: 0x0016a492, 0x80000000, 0x2100e0c0, 0x00002001, index_valid=0x1
-	 *   IPv6: 0xdb6db6db, 0x616b6db6, 0xe0c0a080, 0x61412100, index_valid=0xa185
-	 * Same values for every index_id 1..11; no active gating in OEM.
+	/* ZWRT single-bank index table (patch 450 line 2358-2367).
+	 * ram0 addr 0..15, 18 words each; buf[4]=0x1400f0/f3/fc/000000.
 	 */
-	static const u32 ipv4[5] = {
-		0x0016a492U, 0x80000000U, 0x2100e0c0U, 0x00002001U, 0x00000001U
-	};
-	static const u32 ipv6[5] = {
-		0xdb6db6dbU, 0x616b6db6U, 0xe0c0a080U, 0x61412100U, 0x00c1a185U
-	};
-	int k, ret;
+	u32 buf[18];
+	int i, ret;
 
-	for (k = 1; k <= 11; k++) {
-		ret = zx_pp_cla_write(eth, 0, k, ipv4, 5);
-		if (ret)
-			return ret;
-		ret = zx_pp_cla_write(eth, 0, k, ipv6, 5);
+	for (i = 0; i < 16; i++) {
+		memset(buf, 0, sizeof(buf));
+		if (active && i <= 13) {
+			u32 c = (u32)i * 8U, d = (u32)i * 0x800U;
+			u32 e = (u32)i * 0x80000U, f = (u32)i * 0x8000000U;
+
+			buf[0] = d | f | c | e;
+			buf[1] = (d + 0x400U) | (c + 4U) |
+				 (f + 0x4000000U) | (e + 0x40000U);
+			buf[2] = buf[0] | 0x80808080U;
+			buf[3] = buf[1] | 0x80808080U;
+			buf[4] = 0x00140000U;
+			if (!((0x2001UL >> i) & 1)) {
+				buf[4] = 0x001400f0U;
+				if (i == 0xb)
+					buf[4] = 0x001400f3U;
+				else if (i == 0xc)
+					buf[4] = 0x001400fcU;
+			}
+		} else {
+			buf[4] = 0x00040000U;
+		}
+		ret = zx_pp_cla_write(eth, 0, i, buf, 18);
 		if (ret)
 			return ret;
 	}
-
 	return 0;
 }
 
@@ -1015,18 +1022,9 @@ static void zx_pp_sync_cla_mode_locked(struct zx_pp_offload *offload)
 			pp_w(eth, PP_CLA_CFG2, offload->orig_cla_cfg2);
 			offload->hw_cla_active = false;
 		}
-		pp_w(eth, PP_CLA_TTL_CFG, ttl_cfg);
-		pp_w(eth, 0x04094U, 1U);
-		pp_w(eth, PP_CLA_OUTSPACE, 3U);
-		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372cU);
-		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
-		/* Keep CLA table lookup active for OEM L2 extra rules even with
-		 * no L3 offload flows; same enable mask as the active branch. */
-		cfg0 = offload->orig_cla_cfg0;
-		cfg0 &= ~(BIT(15) | BIT(7) | BIT(3) | BIT(1) | BIT(0));
-		cfg0 |= BIT(17) | BIT(16) | BIT(14) | BIT(13) | BIT(12) | BIT(11) | BIT(4);
-		pp_w(eth, PP_CLA_CFG0, cfg0);
-		sw_w(eth, 0x00230, 0x800U);
+		pp_w(eth, PP_CLA_OUTSPACE, 0U);
+		pp_w(eth, PP_CLA_OTH_IDX, 1U);
+		pp_w(eth, PP_CLA_CFG0, offload->orig_cla_cfg0);
 		return;
 	}
 
@@ -1034,21 +1032,16 @@ static void zx_pp_sync_cla_mode_locked(struct zx_pp_offload *offload)
 		zx_pp_set_extra_index_active(eth, true);
 		pp_w(eth, PP_CLA_CFG2, 0x7fff479eU);
 		pp_w(eth, PP_CLA_TTL_CFG, ttl_cfg);
-		pp_w(eth, 0x04094U, 1U);
-		pp_w(eth, PP_CLA_OTH_IDX, 0x0000372cU);
-		pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
-		pp_w(eth, PP_CLA_OUTSPACE, 3U);
-		sw_w(eth, 0x00230, 0U);
+		pp_w(eth, PP_CLA_OTH_IDX, 1U);
+		pp_w(eth, PP_CLA_OUTSPACE, 0U);
 		offload->hw_cla_active = true;
 	}
 
 	cfg0 = offload->orig_cla_cfg0;
-	cfg0 &= ~(BIT(15) | BIT(7) | BIT(3) | BIT(1) | BIT(0));
-	cfg0 |= BIT(17) | BIT(16) | BIT(13) | BIT(12) | BIT(11) | (1U << 4);
 	if (offload->dn_flows_active > 0)
-		cfg0 &= ~BIT(14);
+		cfg0 = (cfg0 & 0xffff3ff6U) | 0x33810U;
 	else
-		cfg0 |= BIT(14);
+		cfg0 = (cfg0 & 0xffff7ff6U) | 0x37810U;
 	pp_w(eth, PP_CLA_CFG0, cfg0);
 }
 
@@ -1716,16 +1709,16 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 		gem_field = gem_id;
 		tcont_idx = 0;
 	} else {
-		/* UNI<->UNI / Wi-Fi offload needs the ZWRT single-bank CLA layout;
-		 * PonWrt's dual-bank dir=UP/DN encoding stalls USCH/IDM. Keep on
-		 * kernel software offload until the table layout is ported properly. */
-		ret = -EOPNOTSUPP;
-		goto out_put_in;
+		/* ZWRT single-bank CLA layout: UNI<->UNI uses dir=0 with
+		 * in_port/out_port encoded directly in w[0]/w[1]/w[2]. */
+		dir = 0;
+		tcont_field = 0;
+		queue_field = 0;
+		gem_field = 0;
 	}
 
-	if (!is_bridge) {
-		rule_idx = is_ipv6 ? ZX_PP_RULE_L3_V6 : ZX_PP_RULE_L3_V4;
-	} else {
+	/* ZWRT single-bank rule selector: ((in_port+1)*4)+2 (v4) / +3 (v6). */
+	{
 		u8 ext_idx = (in_port < 4) ? (in_port + 1U) :
 			     (in_port >= 0x18U) ? 9U : 8U;
 
@@ -1797,19 +1790,34 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 		u32 l3_mtu = (tx_pppoe && dev_mtu > 8U) ? (dev_mtu - 8U) : dev_mtu;
 		u32 flow_mtu = clamp_t(u32, l3_mtu, 576U, ZX_PP_MTU_VALUE);
 
-		w[0] = BIT(30) | (((u32)gem_field & 0xffffU) << 14) |
-		       (tcont_field << 9) | 0x84U |
-		       ((queue_field & 0x7U) << 4);
-		w[1] = ((queue_field & 0x1U) << 31) | 0x38008000U |
+		if (dir == 0 && out_port != 7 && in_port != ZX_PP_PORT_PON_IN) {
+			/* ZWRT single-bank UNI<->UNI encoding */
+			w[0] = 0x40000084U | ((u32)(in_port & 0x1fU) << 9) |
+			       ((u32)out_port << 4);
+			w[1] = ((u32)out_port << 31) | 0x38008000U |
 		       (len_code << 23) | (rx_pppoe ? BIT(22) : 0U) |
 		       (new_sport_en ? BIT(14) : 0U) |
 		       (snat_sip_en ? BIT(13) : 0U) |
 		       (dnat_dip_en ? BIT(12) : 0U) |
 		       (!is_bridge ? (BIT(11) | BIT(10)) : 0U) |
 		       ((u32)flow_id & 0x3ffU);
-		w[2] = 0x04040004U | (rx_pppoe ? BIT(20) : 0U) |
-		       (!is_bridge ? (flow_mtu << 4) : 0U) |
-		       ((queue_field >> 1) & 0x3U);
+		} else {
+			w[0] = BIT(30) | (((u32)gem_field & 0xffffU) << 14) |
+			       (tcont_field << 9) | 0x84U |
+			       ((queue_field & 0x7U) << 4);
+			w[1] = ((queue_field & 0x1U) << 31) | 0x38008000U |
+			       (len_code << 23) | (rx_pppoe ? BIT(22) : 0U) |
+			       (new_sport_en ? BIT(14) : 0U) |
+			       (snat_sip_en ? BIT(13) : 0U) |
+			       (dnat_dip_en ? BIT(12) : 0U) |
+			       (!is_bridge ? (BIT(11) | BIT(10)) : 0U) |
+			       ((u32)flow_id & 0x3ffU);
+		}
+		w[2] = (dir == 0 && out_port != 7 && in_port != ZX_PP_PORT_PON_IN)
+		       ? (0x040479e4U | ((u32)out_port >> 1))
+		       : (0x04040004U | (rx_pppoe ? BIT(20) : 0U) |
+			  (!is_bridge ? (flow_mtu << 4) : 0U) |
+			  ((queue_field >> 1) & 0x3U));
 	}
 
 	if (!is_ipv6) {
@@ -1832,7 +1840,8 @@ static int zx_pp_flow_replace(struct zx_pp_offload *offload,
 		zx_pp_set_bits(w, 398, orig_dport, 16);
 	}
 
-	w[14] = (((u32)(dir ? 0x80U : 0U) | (rule_idx & 0x7fU)) << 16);
+	w[14] = ((dir == 0 && out_port != 7 && in_port != ZX_PP_PORT_PON_IN)
+		 ? (u32)rule_idx : ((u32)(dir ? 0x80U : 0U) | (rule_idx & 0x7fU))) << 16;
 
 	ret = zx_pp_alloc_hash_addr(offload, w, &hash_addr);
 	if (ret)
@@ -2968,7 +2977,7 @@ int zx279131_pp_offload_init(struct zx_eth *eth)
 	pp_w(eth, PP_CLA_CACHE_SEL, 0U);
 	pp_w(eth, PP_CLA_FLOW_STA_CFG, 0x0000000fU);
 	pp_w(eth, PP_CLA_LOCAL_IPV4, offload->local_ipv4);
-	pp_w(eth, PP_CLA_OTH_IDX, 0x0000372cU);
+	pp_w(eth, PP_CLA_OTH_IDX, 1U);
 	pp_w(eth, 0x04094U, 1U);
 	pp_w(eth, PP_CLA_RCL_OTH_IDX, 0x0000372cU);
 

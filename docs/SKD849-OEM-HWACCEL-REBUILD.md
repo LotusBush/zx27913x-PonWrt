@@ -931,3 +931,218 @@ __ksymtab_g_ffe_cb / __ksymtab_g_ffe_cfg
   2. 定位 `g_ffe_cb` 的填充者（ffe.ko 只读它）；
   3. 反汇编 `ffe_l3_hook_init` 后续（0x73e67c 之后）确认 4 个 ops 的 hooknum/priority；
   4. 回到 L2：**L2 的硬件落点仍未找到**（BRG FDB 无法表达 port8/9；HFF 已证是 L3；FFE 的 L2 表 `dev_node` 是软件表）。
+## 28 原厂 L2 硬件落点 = CLA 额外规则表（2026-12-30 15:0x，证据链完整）
+
+上轮（§27）结论是「L2 硬件落点仍未找到」。本轮找到，且**拿到寄存器级闭环**：
+原厂 L2 不是 BRG FDB（它只有 MAC 学习，IDM 口 8/9 无法入表即 §22 结论），
+而是 **CLA（分类器）的「额外规则表」**——交换机初始化时安装 11 条，与 L3 流表共用同一套
+间接写窗口（`PP_CLA_RW_CMD/STAT/DATA`，我们驱动里已有同名宏）。
+
+### 28.1 证据链 1：switch.ko 是 Realtek 风格交换机 API 壳，L2 原语齐全
+
+`nm switch.ko` 的 `ptrFunc_rtk_*` 全套（BSS 函数指针，运行期由下层实现注册）：
+```
+rtk_unicast_mac_add / rtk_unicast_mac_del      rtk_multicast_mac_add/del
+rtk_mactable_print_get / rtk_multicast_mactable_print_get
+rtk_l2_learningCnt_get / rtk_l2_ucastAddr_flush
+rtk_port_isolation_get/set  rtk_port_l2_macLimitLearning_get/set  ...
+```
+switch.ko 从 tm.ko 导入两个关键符号：
+```
+U tm_acl_l2_fast_init            ← L2 快转初始化
+U tm_mac_learning_number_get     ← 每口 L2 学习计数
+```
+
+### 28.2 证据链 2：L2 学习计数 = BRG 寄存器 idx41
+
+`tm_mac_learning_number_get(port,&val)` @`tm.ko 0x5d070`：
+- 端口映射表 `0..9 → {2,4,5,6,7,0,8,9,1,3}`（跳转表逐分支实证）
+- 转发到 `sbrg_get_macaddr_ln_statistics(port)` @`tm.ko 0x22498`
+- 实现 = `tmOnuRegRead(idx=0x29=41, ...)` ⇒ **sbragRegTable idx41 = 每口 MAC 学习数寄存器**
+⇒ 原厂读 L2 表状态的官方口径就是 BRG idx41；但 L2 **转发**不靠它（见 28.6）。
+
+### 28.3 证据链 3：sw_init_switch 的调用全序（L2 初始化顺序）
+
+`sw_init_switch` @`switch.ko 0x2940`，CALL26 目标序列：
+```
+0x2998 sw_reg_set_onu_swcap                       ← ONU 交换能力寄存器
+0x299c tm_acl_l2_fast_init                        ← ★ L2 快转规则安装
+0x29b4 l3_hardfastReg                             ← HFF 钩子注册（§27 已证 L3）
+0x29b8 regPortLookbackNotify  0x29bc sw_alarm_init
+0x29c0 sw_qos_init           0x29cc regPortGetStatNotify
+0x2a38 zte_api_sw_mac_set_port_macfiltermode
+0x2b58 zte_api_sw_mac_add_port_macfilterentry
+0x2c80 zte_api_sw_mac_del_port_macfilterentry
+0x2d60 zte_api_sw_mac_set_onu_stpaction
+```
+
+### 28.4 证据链 4：tm_acl_l2_fast_init = 循环 11 次安装「额奺规则」
+
+`tm_acl_l2_fast_init` @`tm.ko 0x6a960`（224B 栈帧）：
+- 先构造 128B 规则模板`[x29+80..208]`：bfi 写入字段选择子
+  `{2,5,12,14,16,18,20,24,26,28,30,32,34,36}`、掩码 `0xff/0xfff`；
+- 尾循环（0x6addc..0x6af00）：`w19: 0..0xa`（**11 条**）、`w20 += 8`：
+  `cla_get_acl_extra_index_table` → `cla_set_acl_extra_rule_table` → `cla_set_acl_extra_index_table`
+- 无其他调用者（tm.ko 全文件 grep 重定位零命中）⇒ 只在 switch 初始化走一次。
+
+### 28.5 证据链 5：CLA 额外规则的间接写协议（寄存器级）
+
+`cla_set_acl_extra_rule_table` @`tm.ko 0x7ba0`：
+- 前半全是调试 printk（逐字段 dump）；
+- 真实动作：轮询 `cla_get_indirect_rw_status`（≤19 次）→
+  `tmOnuRegWrite(idx=0, val=1, extra=规则号)` 触发；
+- 数据经 `cla_set_indirect_rw_data(槽位≤0x11, val)` = `tmOnuRegWrite(idx=2, ...)`。
+附表 = **claRegTable** @`tm.ko .data+0x390`（28B/条：idx,id,reg,mask,shift,max,stride）：
+
+```
+idx0  reg 0x10cd → 0x4334   ★ 触发/CMD       （= 我们 PP_CLA_RW_CMD）
+idx1  reg 0x10ce → 0x4338   ★ 状态轮询 bit0   （= 我们 PP_CLA_RW_STAT）
+idx2  reg 0x10cf → 0x433c   ★ 数据槽          （= 我们 PP_CLA_RW_DATA(0)）
+idx3/4 reg 0x1012 → 0x4048 = 我们 PP_CLA_CFG0 (bit0/3)；idx7 = bit11
+idx8  reg 0x1013 → 0x404c = 我们 PP_CLA_CFG1
+idx9–13 reg 0x1014 → 0x4050 = 我们 PP_CLA_CFG2 (0x3fff@0, 3@14, 0x3fff@16, 3@30)
+idx14 reg 0x1122 → 0x4488 = 我们 PP_CLA_MTU_UP(pp_offload.c)
+idx15–26 reg 0x1015 → 0x4054 (bit12..5 各 1bit)
+idx6  reg 0x1076 → 0x41d8 = 我们 PP_CLA_FLOW_STA_CFG
+```
+（reg 单位 = word，物理 = reg×4 + PP 块基址；与 sbragRegTable idx0=0x7001→0x01c004 同构。）
+
+### 28.6 证据链 6：我们驱动已有同窗口的 CLA RAM 写协议
+
+`zx279131_pp_offload.c:245–302`：
+```c
+zx_pp_cla_wait_ready()   // 轮询 PP_CLA_RW_STAT bit0（1000×/udelay 1，与 OEM ≤19 次同性质）
+zx_pp_cla_write(ram_id, addr, data[], nwords)
+  // CMD = (ram_id&31)<<21 | addr、写 data[n-1..1] 到 0x433c+4i、
+  // data[0] 触发、再轮询
+zx_pp_cla_read()        // 同，CMD 加 BIT(27)
+zx_pp_cla_write_hash()  // hash_addr<0x100→ram2、<0x200→ram3、<0x280→ram4
+```
+⇒ **间接窗口机制不缺**（上游 L3 建流就在用）。缺的是 OEM 语义的两件事：
+1. **初始化 11 条「额外规则」**（`tm_acl_l2_fast_init` 的模板字节语义 + extra_index 编址）；
+2. **L2 条目的正确编码**（`switch_add_mac`/rtk_unicast_mac_add 落 CLA 时的字段排布）。
+
+### 28.7 证据链 7：FFE 与硬件无关（修正 §27 遗留）
+
+`nm ffe.ko`：`U tm_*` 零命中（不 import 任何 tm 函数）；导出 `ffe_fast_forward`、
+`ffe_fast_forward_cpu1`（**名字自证 CPU1 软件快转**）、`ffe_tfm_fast_forward`。
+⇒ 原厂 FFE = 软件兜底路径（CPU1），**不是** L2 硬件落点。至此 §11.1 的 HFF/FFE
+两条 L2 候选全部证伪，只剩 CLA 额外规则表（恰好与上游 is_bridge 分支走的引擎同族）。
+
+### 28.8 结论与下一步
+
+- **原厂 L2 硬件 = CLA 额外规则表**：初始 11 条（`tm_acl_l2_fast_init`）+ 运行期 MAC 条目
+  （rtk_unicast/multicast_mac_add → tm 层 → 同窗口）。
+- BRG 的职责只到「学习 + 计数」（idx41）（转发决策在 CLA。
+- 我们缺 = ①初始化规则集 ②L2 条目字段编码。
+- 下一步（按证据强度）：
+  1. 把 `tm_acl_l2_fast_init` 的 128B 模板 + 11 条规则逐字节还原（模拟 bfi 序列）；
+  2. 解 extra_index/extra_rule 编址映射到 `zx_pp_cla_write(ram_id, addr) 的 (ram,addr);�&ˈ9g*9�$y.�]9b'yi��c%�a�:$/yg,LH9�hz)�9b&{�"9ceyc�:a���"{�#9k���.�j�:+�H���YH9ki�.h:+�y�l
+�9�iy��H�x� ## 28 原厂 L2 硬件落点 = CLA 额外规则表（2026-12-30 15:0x，证据链完整）
+
+上轮（§27）结论是「L2 硬件落点仍未找到」。本轮找到，且**拿到寄存器级闭环**：
+原厂 L2 不是 BRG FDB（它只有 MAC 学习，IDM 口 8/9 无法入表即 §22 结论），
+而是 **CLA（分类器）的「额外规则表」**——交换机初始化时安装 11 条，与 L3 流表共用同一套
+间接写窗口（`PP_CLA_RW_CMD/STAT/DATA`，我们驱动里已有同名宏）。
+
+### 28.1 证据链 1：switch.ko 是 Realtek 风格交换机 API 壳，L2 原语齐全
+
+`nm switch.ko` 的 `ptrFunc_rtk_*` 全套（BSS 函数指针，运行期由下层实现注册）：
+```
+rtk_unicast_mac_add / rtk_unicast_mac_del      rtk_multicast_mac_add/del
+rtk_mactable_print_get / rtk_multicast_mactable_print_get
+rtk_l2_learningCnt_get / rtk_l2_ucastAddr_flush
+rtk_port_isolation_get/set  rtk_port_l2_macLimitLearning_get/set  ...
+```
+switch.ko 从 tm.ko 导入两个关键符号：
+```
+U tm_acl_l2_fast_init            ← L2 快转初始化
+U tm_mac_learning_number_get     ← 每口 L2 学习计数
+```
+
+### 28.2 证据链 2：L2 学习计数 = BRG 寄存器 idx41
+
+`tm_mac_learning_number_get(port,&val)` @`tm.ko 0x5d070`：
+- 端口映射表 `0..9 → {2,4,5,6,7,0,8,9,1,3}`（跳转表逐分支实证）
+- 转发到 `sbrg_get_macaddr_ln_statistics(port)` @`tm.ko 0x22498`
+- 实现 = `tmOnuRegRead(idx=0x29=41, ...)` ⇒ **sbragRegTable idx41 = 每口 MAC 学习数寄存器**
+⇒ 原厂读 L2 表状态的官方口径就是 BRG idx41；但 L2 **转发**不靠它（见 28.6）。
+
+### 28.3 证据链 3：sw_init_switch 的调用全序（L2 初始化顺序）
+
+`sw_init_switch` @`switch.ko 0x2940`，CALL26 目标序列：
+```
+0x2998 sw_reg_set_onu_swcap                       ← ONU 交换能力寄存器
+0x299c tm_acl_l2_fast_init                        ← ★ L2 快转规则安装
+0x29b4 l3_hardfastReg                             ← HFF 钩子注册（§27 已证 L3）
+0x29b8 regPortLookbackNotify  0x29bc sw_alarm_init
+0x29c0 sw_qos_init           0x29cc regPortGetStatNotify
+0x2a38 zte_api_sw_mac_set_port_macfiltermode
+0x2b58 zte_api_sw_mac_add_port_macfilterentry
+0x2c80 zte_api_sw_mac_del_port_macfilterentry
+0x2d60 zte_api_sw_mac_set_onu_stpaction
+```
+
+### 28.4 证据链 4：tm_acl_l2_fast_init = 循环 11 次安装「额外规则」
+
+`tm_acl_l2_fast_init` @`tm.ko 0x6a960`（224B 栈帧）：
+- 先构造 128B 规则模板 `[x29+80..208]`：bfi 写入字段选择子
+  `{2,5,12,14,16,18,20,24,26,28,30,32,34,36}`、掩码 `0xff/0xfff`；
+- 尾循环（0x6addc..0x6af00）：`w19: 0..0xa`（**11 条**）、`w20 += 8`：
+  `cla_get_acl_extra_index_table` → `cla_set_acl_extra_rule_table` → `cla_set_acl_extra_index_table`
+- 无其他调用者（tm.ko 全文件 grep 重定位零命中）⇒ 只在 switch 初始化走一次。
+
+### 28.5 证据链 5：CLA 额外规则的间接写协议（寄存器级）
+
+`cla_set_acl_extra_rule_table` @`tm.ko 0x7ba0`：
+- 前半全是调试 printk（逐字段 dump）；
+- 真实动作：轮询 `cla_get_indirect_rw_status`（≤19 次）→
+  `tmOnuRegWrite(idx=0, val=1, extra=规则号)` 触发；
+- 数据经 `cla_set_indirect_rw_data(槽位≤0x11, val)` = `tmOnuRegWrite(idx=2, ...)`。
+附表 = **claRegTable** @`tm.ko .data+0x390`（28B/条：idx,id,reg,mask,shift,max,stride）：
+
+```
+idx0  reg 0x10cd → 0x4334   ★ 触发/CMD       （= 我们 PP_CLA_RW_CMD）
+idx1  reg 0x10ce → 0x4338   ★ 状态轮询 bit0   （= 我们 PP_CLA_RW_STAT）
+idx2  reg 0x10cf → 0x433c   ★ 数据槽          （= 我们 PP_CLA_RW_DATA(0)）
+idx3/4 reg 0x1012 → 0x4048 = 我们 PP_CLA_CFG0 (bit0/3)；idx7 = bit11
+idx8  reg 0x1013 → 0x404c = 我们 PP_CLA_CFG1
+idx9–13 reg 0x1014 → 0x4050 = 我们 PP_CLA_CFG2 (0x3fff@0, 3@14, 0x3fff@16, 3@30)
+idx14 reg 0x1122 → 0x4488 = 我们 PP_CLA_MTU_UP(pp_offload.c)
+idx15–26 reg 0x1015 → 0x4054 (bit12..5 各 1bit)
+idx6  reg 0x1076 → 0x41d8 = 我们 PP_CLA_FLOW_STA_CFG
+```
+（reg 单位 = word，物理 = reg×4 + PP 块基址；与 sbragRegTable idx0=0x7001→0x01c004 同构。）
+
+### 28.6 证据链 6：我们驱动已有同窗口的 CLA RAM 写协议
+
+`zx279131_pp_offload.c:245–302`：
+```c
+zx_pp_cla_wait_ready()   // 轮询 PP_CLA_RW_STAT bit0（1000×/udelay 1，与 OEM ≤19 次同性质）
+zx_pp_cla_write(ram_id, addr, data[], nwords)
+  // CMD = (ram_id&31)<<21 | addr、写 data[n-1..1] 到 0x433c+4i、
+  // data[0] 触发、再轮询
+zx_pp_cla_read()        // 同，CMD 加 BIT(27)
+zx_pp_cla_write_hash()  // hash_addr<0x100→ram2、<0x200→ram3、<0x280→ram4
+```
+⇒ **间接窗口机制不缺**（上游 L3 建流就在用）。缺的是 OEM 语义的两件事：
+1. **初始化 11 条「额外规则」**（`tm_acl_l2_fast_init` 的模板字节语义 + extra_index 编址）；
+2. **L2 条目的正确编码**（`switch_add_mac`/rtk_unicast_mac_add 落 CLA 时的字段排布）。
+
+### 28.7 证据链 7：FFE 与硬件无关（修正 §27 遗留）
+
+`nm ffe.ko`：`U tm_*` 零命中（不 import 任何 tm 函数）；导出 `ffe_fast_forward`、
+`ffe_fast_forward_cpu1`（**名字自证 CPU1 软件快转**）、`ffe_tfm_fast_forward`。
+⇒ 原厂 FFE = 软件兜底路径（CPU1），**不是** L2 硬件落点。至此 §11.1 的 HFF/FFE
+两条 L2 候选全部证伪，只剩 CLA 额外规则表（恰好与上游 is_bridge 分支走的引擎同族）。
+
+### 28.8 结论与下一步
+
+- **原厂 L2 硬件 = CLA 额外规则表**：初始 11 条（`tm_acl_l2_fast_init`）+ 运行期 MAC 条目
+  （rtk_unicast/multicast_mac_add → tm 层 → 同窗口）。
+- BRG 的职责只到「学习 + 计数」（idx41），转发决策在 CLA。
+- 我们缺 = ①初始化规则集 ②L2 条目字段编码。
+- 下一步（按证据强度）：
+  1. 把 `tm_acl_l2_fast_init` 的 128B 模板 + 11 条规则逐字节还原（模拟 bfi 序列）；
+  2. 解 extra_index/extra_rule 编址映射到 `zx_pp_cla_write(ram_id, addr)` 的 (ram,addr)；
+  3. 在我们 eth 初始化里落地 11 条规则（单变量），实机验证 BRG idx41 学习计数 + 桥接 CPU。

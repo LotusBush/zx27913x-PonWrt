@@ -203,3 +203,29 @@ if (Q->[0] == 0) { Q->[0] = 1; bl 0x376254 }                                    
 - 设备端 `awk '{print $3}'` 经 telnet 下发会被吞成 `$d`，输出不可用；改用 `grep` 原始行。
 - 原厂 tftpd（调试机 `D:\tftp32`）**拒绝写入**：`tftp: server error: (2) Access violation`。但已无必要——备份里都有。
 - `find / -name '*.ko'` 在原厂 flash 上会吃满 45s 时间窗，必须直接查 `/kmodule`。
+
+## 11. FFE → HFF 链路（10:03 取证）
+
+- `/proc/.../l2_enable` 的实现 `proc_l2_enable_write`@`ffe.ko:0x4070`：`__copy_from_user(8)` 取 1 字节，
+  等于 `'1'`(0x31) 则 `strb #1,[global]`，等于 `'0'`(0x30) 则清零。
+  ⇒ **`l2_enable` 是纯软件全局字节开关，不是硬件寄存器**，它门控 FFE 的 L2 快转路径。
+- 另有可写口 `proc_l2_entry_max_write`@`0x7af0`、`proc_l3_entry_max_write`@`0x7b68`（表容量）。
+- L2 表项在 FFE 里叫 **dev_node**：`dev_node_try_add.part.10`@`0x84d8`、`dev_node_try_del`@`0x80e0`，
+  日志串 `dev_node_try_add mac=%02x,...`、`dev_node_try_del up/down mac:%x... idr: %d` ⇒ 按 MAC + `idr` 索引。
+- `ffe_l2_entry_use`@`0x9958` 流程：`_raw_spin_lock_bh` → 走哈希桶 `[x26 + idx*8]`、
+  沿 `+576` 链表遍历、比较表项 `+376/+380/+386` 与 skb 侧 `[x22]/[x22,#4]` →
+  **`bl 0x98f8 <hff_entry_use>`** → 取回 `[x0,#56]` 写 `[x23]` → `unlock`。
+  ⇒ **软件命中后由 `hff_entry_use` 把表项激活到硬件**。
+- `hff_entry_use` 与 `switch.ko` 的 `sw_hardfastReg`@`0x2db0`（调 `hff_global_export_register` +
+  `csp_Hff_Hook_Register`）、`hf_set_entry`→`sw_acl_hardfast_session_add` 是**同一套 HFF 框架**。
+
+### 11.1 由此确定的 OEM L2 真实链路
+
+```
+UNI/IDM 收帧 → FFE 软件表(dev_node, MAC+idr) 匹配
+             → hff_entry_use → HFF 硬件表项激活
+             → BRG/交换矩阵硬件直转（不经 CPU 协议栈）
+```
+⇒ 要复刻硬件 L2，缺的是 **HFF 表项格式 + `hff_entry_use`/`csp_Hff_*` 的硬件写点**，
+  不是 BRG 控制寄存器组，也不是 `ndo_fdb_add` 单独能解决的。
+⇒ 下一步：在 `tm.ko` 里定位 `hff_entry_use`/`csp_Hff_*` 的实现与寄存器写点。

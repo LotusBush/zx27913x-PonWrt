@@ -381,3 +381,48 @@ ldrh w1,[x4,x6]; cmp w0,w1  ; [e+0] 必须 == idx（自校验/有效性）
 - **未证明**：`base` 字段（`0x5020` / `0x5009` / `0xa01a` / `0x110`）的编码含义（块号+偏移？移位后的字地址？），
   以及 `type` 1/2/3 的确切语义。⇒ 不得据此改码；需从 `tmOnuRegWrite` 后续指令把 `base` 转成 MMIO 地址的那一步逆出来。
 - 已知锚点可用于反向校验：`0x1c050` = BRG 中断掩码（§3.1 指令级证明），故 `idx=37` 解出的 MMIO 必须等于 `SW+0x1c050`。
+
+## 17. 【闭环】`sbragRegTable` 解出，`reg×4` = SW 偏移（10:38）
+
+### 17.1 换算链（每跳都有指令级证据）
+
+```
+sbrg_set_*(port,val)
+  → tmOnuRegWrite(idx, val, 0, tablePtr, block)          # tablePtr 由重定位给出
+      → tmOnuGlbRegValidation(idx,...)                   # entry = table + idx*28, [e+0]==idx 自校验
+      → reg = madd(w2, [e+20], [e+8])                    # w2=0 ⇒ reg = [e+8]
+      → fpga_read_reg(reg, block, w22) / fpga_write_reg(...)
+          block: 0=PP 1=SW 2=GMAC 3=XGMAC 4=PON 5=EMAC 6=XEUMAC 7=XEDMAC 8=PON_CRM 9=PON_LPM
+          fpga_sw_read_reg: ubfiz x0,x0,#2,#32 → MMIO = SW_base + reg*4
+      → 读改写: new = (old & ~([e+12]<<[e+16])) | ((val & [e+12])<<[e+16])
+```
+⇒ **`[e+8]` 是字索引，×4 得 SW 域偏移；`[e+12]`=字段掩码；`[e+16]`=移位；`[e+20]`=端口步长；`[e+18]`=端口上限。**
+
+### 17.2 表符号定位（纠正 §16 的误命中）
+
+- `sbrg_*` 里的 `ldr x3, 0x205c8` → 重定位 `R_AARCH64_ABS64 .data+0x47e8` = **`sbragRegTable`**（file `0x114390`）。
+- 同族表全部存在（每块一张）：`bmuRegTable` `claRegTable` `dmaRegTable` `dopcRegTable` `PPGlbRegTable`
+  `TmGlbRegTable` `UschRegTable` `QmgRegTable` `RedRegTable` `UadmRegTable` `UopcRegTable` `upaRegTable` `pppmRegTable` `sbragRegTable`。
+- 源路径由 `SDK_TAG_21___kmodule_sdk_9131XX_tm_switch_src_sw_brg_c` 暴露：**`sdk_9131XX/tm_switch/src/sw_brg.c`**。
+- **§16 那 10 张"表"是特征扫描误命中**（其 `reg` 字段全是 `0x0..0xd1` 小值，对不上任何 SW 偏移）。教训：找表要用**重定位/符号**，不要用字节特征猜。
+
+### 17.3 `sbragRegTable` 前 10 条实测解码
+
+| idx | `reg` | **MMIO** | 掩码 | 移位 | 端口步长 |
+|---|---|---|---|---|---|
+| 0 | `0x7001` | **`SW+0x1c004`** | `0x3ff` | 0 | 0 |
+| 1 | `0x7001` | `SW+0x1c004` | `0x3ff` | 10 | 0 |
+| 2 | `0x7001` | `SW+0x1c004` | `0x1` | 20 | 0 |
+| 3 | `0x7001` | `SW+0x1c004` | `0x1` | **21** | 0 |
+| 4 | `0x7001` | `SW+0x1c004` | `0x3ff` | 22 | 0 |
+| 5 | `0x7002` | **`SW+0x1c008`** | `0x1` | 20 | 0 |
+| 6 | `0x7002` | `SW+0x1c008` | `0x3ff` | 0 | 0 |
+| 7 | `0x7002` | `SW+0x1c008` | `0x3ff` | 10 | 0 |
+| 8 | `0x7002` | `SW+0x1c008` | `0x1` | 21 | 0 |
+| 9 | `0x7002` | `SW+0x1c008` | `0x1` | 23 | 0 |
+
+- 锚点自洽：`sbrg_set_macaddr_age_en` 用 **idx=3** → `SW+0x1c004` bit21 ✓（在 BRG_EN 内，语义合理）。
+- **直接解释 §12 的 `1c008: 0x260000 → 0x3fffff`**：`0x3fffff` = bits[21:0] 全开，正是 idx6(bits[9:0]) + idx7(bits[19:10]) + idx8(bit21) 逐字段改写的结果；
+  而 `1c004: 0x2003ff → 0x2083ff` 多出的是 **bit19**，落在 idx1 的 bits[19:10] 字段内 ⇒ 由 `tm_switch_brg_initial` 经该表写入，**不是内核 init 常量**。
+- 待办：idx10 起 ID 不连续（我按 28 步长解析到 idx9 后 id 归 0），需确认 `sbragRegTable` 实际条目数/是否存在分段，
+  才能解出 `sbrg_set_irq_en_mask` 的 **idx=37**（预期 `reg=0x7014` → `SW+0x1c050`，与 §3.1 已证的 IRQ 掩码吻合，可作二次锚点）。

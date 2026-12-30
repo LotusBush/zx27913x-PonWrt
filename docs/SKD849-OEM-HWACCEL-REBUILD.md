@@ -592,3 +592,54 @@ SKD849 `sbragRegTable`（`.data+0x4800`）与 SKD848（`.data+0x47e8`）**条目
 ⇒ **依据层已经齐了**：BRG 侧每个可控位都有函数名、寄存器、位域、端口上限。
   下一步据此设计 L2 实现（打开 IDM 口的 SA/DA 查表 + 配未知单播动作 + ISOLATE/泛洪掩码），
   并解 `claRegTable` 与 HFF 表项格式做 L3。
+
+
+## 23. 原厂 BRG 配置配方 + switch 初始化全序（11:08，SKD849 `tm.ko`）
+
+`tm_switch_brg_initial`@`tm.ko:0x60340` 实际调用序列（扫 `bl` 前的 `mov wN,#imm` 还原参数；
+`w0=None` 表示该参数由循环变量/寄存器传入，即**逐端口循环**）：
+
+```
+sbrg_set_pt_transfer_en(port, 1)              # 逐端口循环 → 0x1c004 bits[9:0] 全开
+sbrg_set_macaddr_age_en(1)                    # 0x1c004 bit21
+sbrg_set_globle_mirror_en(1)                  # 0x1c630 bit8
+sbrg_set_hash_collision_pktdeal(1)            # 0x1c008 bit20
+tm_vlan_check_ena_set(port, 0, 0)             # 逐端口
+tm_vlan_check_ena_set(port, 1, 0)             # 逐端口
+sbrg_set_irq_en_mask(port)                    # 0x1c050 bits[3:0]
+sbrg_set_multicst_md(1)                       # 0x1c180 bit1
+sbrg_set_table_sel(1)                         # 0x1c184 = 1 → FDB 深度 256/ram（与我们实测一致）
+sbrg_set_srcaddr_aging_cycle(6912)            # 6912 = 0x1B00 → 0x1c188
+sbrg_set_pt_smac_look_en(port, 1)             # 逐端口 → 0x1c1c0 bits[9:0] 全开 ★
+sbrg_set_pt_smac_lookfail_pktdeal(port, 0)    # 0x1c1c0 bits[19:10] = 0
+sbrg_set_pt_learn_mode(0)                     # 0x1c1c4 bits[1:0]
+sbrg_set_srcaddr_aging_cycle(1)
+sbrg_set_stat_clean_en(1) / sbrg_set_stat_clean_en(0)   # 0x1c008 bit23
+sbrg_set_srcaddr_aging_cycle(6912)
+sbrg_set_pt_learn_mode(1)
+sbrg_set_pt_da_lookup_en(port, 1)             # 逐端口 → 0x1c2c0 bits[9:0] 全开 ★
+sbrg_set_unknown_unicst_fwd(port, 0)          # 0x1c2c0 bits[19:10]
+sbrg_set_unknown_multicst_fwd(port, 1)        # 0x1c2c0 bits[29:20]
+sbrg_set_unknown_unicst_fwd(0, 1)
+sbrg_set_pt_tls(0, 1) / sbrg_set_pt_tls(port, 0)        # 0x1c380
+sbrg_set_isolate_pt_cfg(port, ...)            # 0x1c3c0 max=10
+```
+
+### 23.1 直接可执行的结论
+
+★ **原厂对「每一个端口」都调用 `sbrg_set_pt_smac_look_en(port,1)` 与 `sbrg_set_pt_da_lookup_en(port,1)`**
+（逐端口循环，端口数 = 描述表 `max=10`）。
+⇒ 这解释了 §22 的实测差异（OEM `0x1c1c0=0x3ff` 十口全开 vs 上游 `0xff` 只八口）不是"常量抄错"，
+  而是**上游的逐端口循环只覆盖 8 个端口，IDM 口 8/9 从未被使能查表**。
+⇒ L2/Wi-Fi 硬件加速的第一个可证改动：**把 SMAC/DA 查表使能覆盖到端口 8/9**（`0x1c1c0 |= 0x300`，
+  且 `0x1c2c0` bits[9:0] 保持全 1），其余位一律不动，作为单变量认证。
+
+### 23.2 switch 初始化全序（同一函数体内后续调用点）
+
+```
+tm_switch_reg_initial → tm_switch_sdet_initial → tm_switch_sipc_initial → tm_switch_spa_initial
+→ tm_switch_sadm_initial → tm_switch_brg_initial → tm_switch_sqmg_initial → tm_switch_ssch_initial
+→ tm_switch_smac_initial → tm_switch_pm_initial → tm_switch_dpa_initial
+```
+⇒ 比记忆里"OEM 是 `tm_pp_initial` → `tm_switch_initial`"更细一层：BRG 在 **spa/sadm 之后、sqmg/ssch/smac 之前**。
+⇒ 另有读侧 `sbrg_get_inport_vl_chk_en` / `sbrg_get_outport_vl_chk_en` 在初始化后被调用（回读校验）。

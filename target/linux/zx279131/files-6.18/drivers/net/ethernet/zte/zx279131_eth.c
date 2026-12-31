@@ -5,6 +5,7 @@
 
 #include <linux/clk.h>
 #include <linux/cpumask.h>
+#include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/etherdevice.h>
@@ -1050,6 +1051,43 @@ static void zx_sw_l2_schedule(struct zx_eth *g)
 	schedule_delayed_work(&g->l2_work, msecs_to_jiffies(50));
 }
 
+static int zx_sw_l2_debug_show(struct seq_file *m, void *v)
+{
+	struct zx_eth *g = m->private;
+	int i;
+
+	seq_printf(m, "0x230=0x%08x 0x1c004=0x%08x 0x1c008=0x%08x 0x1c050=0x%08x\n",
+		   sw_r(g, 0x230), sw_r(g, ZX_SW_SBRG_PORT_CTRL),
+		   sw_r(g, 0x1c008), sw_r(g, 0x1c050));
+	seq_printf(m, "0x1c1c0=0x%08x 0x1c1c4=0x%08x 0x1c2c0=0x%08x 0x1c340=0x%08x\n",
+		   sw_r(g, ZX_SW_SBRG_LEARN), sw_r(g, 0x1c1c4),
+		   sw_r(g, 0x1c2c0), sw_r(g, 0x1c340));
+	seq_printf(m, "0x1c344=0x%08x 0x1c380=0x%08x 0x1c3c0=0x%08x 0x1c188=0x%08x\n",
+		   sw_r(g, 0x1c344), sw_r(g, 0x1c380),
+		   sw_r(g, 0x1c3c0), sw_r(g, 0x1c188));
+	for (i = 0; i < ZX_NR_PORTS; i++)
+		seq_printf(m, "port%d egress=0x%08x enabled=%d carrier=%d\n", i,
+			   sw_r(g, ZX_SW_SBRG_EGRESS(ZX_SW_VLAN_GE_PORT(i))),
+			   g->port_enabled[i],
+			   g->ports[i] && g->ports[i]->ndev ?
+			   netif_carrier_ok(g->ports[i]->ndev) : 0);
+	seq_printf(m, "l2_enabled=%d l2_ports=0x%x l2_mask=0x%x\n",
+		   g->l2_enabled, g->l2_ports, g->l2_mask);
+	return 0;
+}
+
+static int zx_sw_l2_debug_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, zx_sw_l2_debug_show, inode->i_private);
+}
+
+static const struct file_operations zx_sw_l2_debug_fops = {
+	.open = zx_sw_l2_debug_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 static int zx_sw_l2_netdev_event(struct notifier_block *nb,
 				 unsigned long event, void *ptr)
 {
@@ -1097,6 +1135,8 @@ static void zx_sw_l2_start(struct zx_eth *g)
 {
 	int ret;
 
+	debugfs_create_file("zx279131_sw_l2", 0444, NULL, g,
+			    &zx_sw_l2_debug_fops);
 	ret = register_netdevice_notifier(&g->l2_nb);
 	if (ret) {
 		dev_warn(g->dev, "L2 switch netdev notifications unavailable: %d\n", ret);
